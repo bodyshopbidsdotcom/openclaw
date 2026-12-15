@@ -939,7 +939,6 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/openclaw-tools.sessions-steering.test.ts",
   "src/agents/openclaw-tools.sessions.test.ts",
   "src/agents/tools/scoped-session-access.test.ts",
-  "src/agents/tools/sessions-send-acp-custody.test.ts",
   "src/agents/tools/sessions-send-tool.queue-authority.test.ts",
   "src/agents/tools/sessions-history-tool.embedded.test.ts",
   "src/agents/tools/sessions-send-policy.test.ts",

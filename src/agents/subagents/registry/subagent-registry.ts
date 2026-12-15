@@ -689,9 +689,6 @@ export const claimSubagentYield = publicApi.claimSubagentYield;
 export const listUnsettledRequesterChildren = publicApi.listUnsettledRequesterChildren;
 export type { UnsettledRequesterChild } from "./subagent-registry-requester-yield.js";
 
-export const adoptSubagentRunForRequesterTurn =
-  subagentLifecycleController.adoptSubagentRunForRequesterTurn;
-
 const SUBAGENT_REGISTRY_TEST_HANDLE = Symbol.for("openclaw.subagentRegistryTestApi");
 if (process.env.VITEST || process.env.NODE_ENV === "test") {
   (globalThis as Record<PropertyKey, unknown>)[SUBAGENT_REGISTRY_TEST_HANDLE] = {

@@ -14,10 +14,8 @@ import {
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { retireAcceptedSessionSpawnCompletionForRun } from "../../accepted-session-spawn.js";
 import type { OperationalRunInstanceRef } from "../../operational-run-instance.js";
-import { transferFollowupCohort } from "../completion/session-followup-cohort.js";
 import {
   matchesSubagentChildSessionOwner,
-  resolveRecordedRequester,
   resolveSubagentChildAgentId,
   resolveSubagentChildAuthority,
 } from "./subagent-child-owner-match.js";
@@ -291,7 +289,6 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
     row: SubagentRunRecord,
     source: SubagentCompletionCustody["authority"],
     requesterRunInstance?: OperationalRunInstanceRef,
-    requesterCompletion?: SubagentCompletionCustody["requesterCompletion"],
     producingRunModel?: SubagentCompletionCustody["producingRunModel"],
   ) {
     const entry = this.currentValue(row);
@@ -310,7 +307,6 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
       authority: source,
       entry,
       requesterRunInstance,
-      requesterCompletion,
       producingRunModel,
       stop: () => source.signal.removeEventListener("abort", revoked),
     };
@@ -322,25 +318,9 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
     }
   }
 
-  /** Steering adopts an existing execution without replacing its completion source. */
-  bindRequesterRunInstance(entry: SubagentRunRecord, instance?: OperationalRunInstanceRef): void {
-    const custody = this.completionAuthorities.get(getSubagentRunRuntimeKey(entry));
-    if (custody && instance && isSameSubagentRunOwner(this.get(entry.runId), entry)) {
-      custody.requesterRunInstance = instance;
-      custody.requesterCompletion = { runId: instance.runId };
-    }
-  }
-
   getRequesterRunInstance(entry: SubagentRunRecord): OperationalRunInstanceRef | undefined {
     return isSameSubagentRunOwner(this.get(entry.runId), entry)
       ? this.completionAuthorities.get(getSubagentRunRuntimeKey(entry))?.requesterRunInstance
-      : undefined;
-  }
-
-  /** Completion follows task adoption without changing the original execution receipt. */
-  getRequesterCompletion(entry: SubagentRunRecord) {
-    return isSameSubagentRunOwner(this.get(entry.runId), entry)
-      ? this.completionAuthorities.get(getSubagentRunRuntimeKey(entry))?.requesterCompletion
       : undefined;
   }
 
@@ -381,17 +361,6 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
       }
     }
     return undefined;
-  }
-
-  /** Retain the accepted terminal postimage before a later turn replaces the session row. */
-  recordRequesterCompletion(sessionKey: string, agentId: string, runId: string): void {
-    for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
-      const custody = this.completionAuthorities.get(getSubagentRunRuntimeKey(child));
-      const requesterAgentId = resolveRecordedRequester(child);
-      if (custody?.requesterCompletion?.runId === runId && requesterAgentId === agentId) {
-        custody.requesterCompletion = { runId, ended: true };
-      }
-    }
   }
 
   releaseCompletionAuthority(observed: SubagentRunRecord): void {
@@ -468,26 +437,6 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
 
   /** Committed replacement transfers custody without reviving a retired source. */
   transferCompletionAuthority(previous: SubagentRunRecord, next: SubagentRunRecord): void {
-    transferFollowupCohort(previous, next);
-    if (
-      previous.runId !== next.runId &&
-      matchesSubagentChildSessionOwner(previous, next.childSessionKey, next.childAgentId) &&
-      (previous.taskRunId ?? previous.runId) === (next.taskRunId ?? next.runId)
-    ) {
-      // Advance descendant accounting only after this task's replacement commits.
-      // Keep the original instance for active-turn receipt checks.
-      for (const child of getSubagentRunsForRequesterSession(previous.childSessionKey)) {
-        if (
-          !matchesSubagentChildSessionOwner(next, child.requesterSessionKey, child.requesterAgentId)
-        ) {
-          continue;
-        }
-        const childCustody = this.completionAuthorities.get(getSubagentRunRuntimeKey(child));
-        if (childCustody?.requesterCompletion?.runId === previous.runId) {
-          childCustody.requesterCompletion = { runId: next.runId };
-        }
-      }
-    }
     if (this.retiredCompletionEntries.has(getSubagentRunRuntimeKey(previous))) {
       this.retiredCompletionEntries.add(getSubagentRunRuntimeKey(next));
     }

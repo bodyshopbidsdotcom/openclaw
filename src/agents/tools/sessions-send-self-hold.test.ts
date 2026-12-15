@@ -45,7 +45,6 @@ import { captureRequesterOrigin } from "../requester-origin.js";
 import * as sandboxRuntime from "../sandbox/runtime-status.js";
 import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
-import { adoptSubagentRunForRequesterTurnInRuns } from "../subagents/registry/subagent-registry-requester-yield.js";
 import { settleUnreachableYieldedSubagentRun } from "../subagents/registry/subagent-registry-sweep-settle.js";
 import {
   bindSubagentRunRuntimeKey,
@@ -211,18 +210,11 @@ it.each([
         assert(child);
         child.delivery = { status: "pending" };
         child.waitForMessage = true;
-        subagentRuns.bindCompletionAuthority(child, completion);
-        expect(
-          await adoptSubagentRunForRequesterTurnInRuns({
-            expected: child,
-            requesterSessionKey: sourceKey,
-            requesterAgentId: "main",
-            requesterTurnRunId: "source-run",
-            requesterRunInstance: createOperationalRunInstanceRef("source-run"),
-            assertCurrent() {},
-            runs: subagentRuns,
-          }),
-        ).toMatchObject({ runId: "paused-resume" });
+        subagentRuns.bindCompletionAuthority(
+          child,
+          completion,
+          createOperationalRunInstanceRef("source-run"),
+        );
       }
       const onYield = vi.fn();
       const cancellation = new AbortController();
@@ -324,20 +316,13 @@ it.each([
             : { status: "started", retained: { acceptance: "not_accepted" } },
         );
         if (implicitResume) {
-          subagentRuns.recordRequesterCompletion(sourceKey, "main", "source-run");
-          await upsertSessionEntryCore(
-            { agentId: "main", sessionKey: sourceKey },
-            {
-              status: "done",
-              lastRunId: "source-run",
-            },
-          );
+          // Only the requester session's removal ends a wait; a live retained send still holds it.
+          const requester = { agentId: "main", sessionKey: sourceKey };
+          const requesterEntry = loadSessionEntry(requester);
+          assert(requesterEntry);
+          await replaceSessionEntry(requester, { ...requesterEntry, archivedAt: Date.now() });
           let child = subagentRuns.get("paused-resume");
           assert(child);
-          expect(subagentRuns.getRequesterCompletion(child)).toEqual({
-            runId: "source-run",
-            ended: true,
-          });
           expect(hasRetainedSessionSendForSubagent(child)).toBe(true);
           expect(
             hasRetainedSessionSendForSubagent(copySubagentRunRuntimeOwner(child, { ...child })),
@@ -361,9 +346,7 @@ it.each([
               replacement,
               completion,
               createOperationalRunInstanceRef("source-run"),
-              { runId: "source-run" },
             );
-            subagentRuns.recordRequesterCompletion(sourceKey, "main", "source-run");
             child = replacement;
           }
           expect(hasRetainedSessionSendForSubagent(child)).toBe(handoffState === "live");
@@ -380,6 +363,8 @@ it.each([
             expect(effect).not.toHaveBeenCalled();
             return;
           }
+          // The live send replays for its restored requester.
+          await replaceSessionEntry(requester, requesterEntry);
         }
         release();
         consumer.release();

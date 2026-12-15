@@ -261,7 +261,7 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
           .filter(isGenerationCandidate)
           .map((row) => row.runId),
       ]);
-      const result = await mutateSubagentRuns(
+      await mutateSubagentRuns(
         [...runIds],
         (rows) => {
           assertCurrent();
@@ -270,23 +270,6 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
             throw new SubagentRegistryMutationRejectedError(
               "Subagent registration cannot replace an unresolved or different child owner.",
             );
-          }
-          if (previous && options.acceptedRunReplay === true) {
-            if (
-              previous.childSessionKey !== childSessionKey ||
-              previous.requesterSessionKey !== requesterSessionKey ||
-              previous.requesterAgentId !== requesterAgentId ||
-              previous.requesterTurnRunId !==
-                (registerParams.requesterTurnRunId?.trim() || undefined) ||
-              previous.expectsCompletionMessage !== registerParams.expectsCompletionMessage ||
-              Boolean(previous.collect) !== Boolean(registerParams.collect)
-            ) {
-              throw new SubagentRegistryMutationRejectedError(
-                "Accepted run already has another completion owner; inspect it before retrying.",
-              );
-            }
-            subagentRuns.runWithCompletionAuthority(previous, () => options.assertCurrent?.());
-            return { value: undefined };
           }
           if (selected ? !isSameSubagentRunOwner(previous, selected) : previous !== undefined) {
             throw new SubagentRegistryMutationRejectedError(
@@ -369,11 +352,7 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
                 subagentRuns.bindCompletionAuthority(
                   entry,
                   authority,
-                  options.requesterRunInstance ??
-                    getGatewayToolCallerIdentity()?.operationalRunInstance,
-                  options.requesterRunInstance
-                    ? { runId: options.requesterRunInstance.runId }
-                    : undefined,
+                  getGatewayToolCallerIdentity()?.operationalRunInstance,
                   // In memory only: after a Gateway restart the completion runs on the agent default.
                   getGatewayToolCallerIdentity()?.sessionEventModel,
                 );
@@ -401,9 +380,6 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
           },
         },
       );
-      if (!result) {
-        return;
-      }
       const published = currentEntry();
       if (!published) {
         throw new SubagentRegistryMutationRejectedError(

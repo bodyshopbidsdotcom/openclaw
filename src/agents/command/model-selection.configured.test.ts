@@ -252,7 +252,6 @@ describe("subagent completion turn with its spawning run's model", () => {
         runWithRequester: run,
       },
       undefined,
-      undefined,
       { provider: "custom", model: "child" },
     );
     return child;

@@ -9,12 +9,8 @@ import {
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import {
-  captureGatewayDeviceRevocation,
-  readGatewayDeviceSourceAuthority,
-} from "../../gateway/device-revocation.js";
+import { captureGatewayDeviceRevocation } from "../../gateway/device-revocation.js";
 import { readInProcessSessionDeliveryGeneration } from "../../gateway/in-process-session-delivery.js";
-import * as operatorCapture from "../../gateway/operator-run-authority.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
   createContext,
@@ -34,6 +30,7 @@ import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import * as gatewayWorkAdmission from "../../process/gateway-work-admission.js";
 import {
   getActiveGatewayRootWorkCount,
   resetGatewayWorkAdmission,
@@ -49,22 +46,13 @@ import { createSessionConversationTestRegistry } from "../../test-utils/session-
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { createOpenClawTools } from "../openclaw-tools.js";
 import "../test-helpers/fast-openclaw-tools-sessions.js";
-import {
-  readFollowupRequest,
-  SessionFollowupCompletion,
-} from "../subagents/completion/session-followup-completion.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import * as inProcessGateway from "./in-process-gateway.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
 import * as sessionsSendExecutor from "./sessions-send-executor.js";
-import { runSessionsSendA2AFlow } from "./sessions-send-tool.a2a.js";
 import * as sessionsSendDelivery from "./sessions-send-tool.delivery.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
 import { SessionsSendToolSchema } from "./sessions-send-tool.schema.js";
-
-vi.mock("./sessions-send-tool.a2a.js", () => ({
-  runSessionsSendA2AFlow: vi.fn(async () => {}),
-}));
 
 const requesterSessionKey = "agent:main:main";
 const targetSessionKey = "agent:main:dashboard:admission-target";
@@ -205,15 +193,25 @@ async function completeRun(request: GatewayRequest, sessionKey: string, sessionI
   return { status: "ok", terminalReply: { disposition: "visible", text: "Task complete" } };
 }
 
-async function trackActualReplyFlow() {
-  const { runSessionsSendA2AFlow: runActualFlow } = await vi.importActual<
-    typeof import("./sessions-send-tool.a2a.js")
-  >("./sessions-send-tool.a2a.js");
-  const settled = createDeferredCore();
-  vi.mocked(runSessionsSendA2AFlow).mockImplementationOnce((params) =>
-    runActualFlow(params).finally(settled.resolve),
-  );
-  return settled;
+// The tool returns once the self-reply observer is admitted; tests join the observer itself.
+function trackSelfReply() {
+  const observers: Promise<unknown>[] = [];
+  const continueDetached = gatewayWorkAdmission.runWithGatewayDetachedWorkContinuation;
+  const spy = vi
+    .spyOn(gatewayWorkAdmission, "runWithGatewayDetachedWorkContinuation")
+    .mockImplementation((run, origin) => {
+      const observer = continueDetached(run, origin);
+      if (origin === "session:a2a-send") {
+        observers.push(observer);
+      }
+      return observer;
+    });
+  return {
+    settle: async () => {
+      await Promise.all(observers);
+      spy.mockRestore();
+    },
+  };
 }
 
 describe("sessions_send dispatch admission", () => {
@@ -224,7 +222,6 @@ describe("sessions_send dispatch admission", () => {
     setRuntimeConfigSnapshot(config);
     setActivePluginRegistry(createSessionConversationTestRegistry());
     resetGatewayWorkAdmission();
-    vi.mocked(runSessionsSendA2AFlow).mockReset();
     for (const [sessionKey, sessionId] of [
       [requesterSessionKey, "requester-session"],
       [targetSessionKey, "target-session"],
@@ -358,7 +355,6 @@ describe("sessions_send dispatch admission", () => {
     const consumed = drainSystemEvents(targetSessionKey);
     expect(consumed).toHaveLength(1);
     expect(consumed[0]).toContain("accepted notice");
-    expect(runSessionsSendA2AFlow).not.toHaveBeenCalled();
   });
 
   it("tells the notifying caller when the passive queue is full", async () => {
@@ -498,7 +494,6 @@ describe("sessions_send dispatch admission", () => {
         status: "error",
         error: expect.stringContaining("communication"),
       });
-      expect(runSessionsSendA2AFlow).not.toHaveBeenCalled();
     },
   );
 
@@ -515,32 +510,30 @@ describe("sessions_send dispatch admission", () => {
       const admitted = createDeferredCore();
       const liveness = createDiagnosticToolExecutionLiveness();
       let result: unknown;
-      let completion: SessionFollowupCompletion | undefined;
-      const capturing = createDeferredCore();
-      const allowCapture = createDeferredCore();
-      let invocationStarted = false;
-      const capture = operatorCapture.prepareGatewayOperatorRunAuthority;
-      const heldCapture = vi
-        .spyOn(operatorCapture, "prepareGatewayOperatorRunAuthority")
-        .mockImplementation(async (...args) => {
-          const captured = await capture(...args);
-          if (invocationStarted) {
-            capturing.resolve();
-            await allowCapture.promise;
-          }
-          return captured;
-        });
-      vi.mocked(runSessionsSendA2AFlow).mockImplementationOnce(() => finish.promise);
-      const callGateway = mockAgentGateway(async () => {
-        const followup = readFollowupRequest(runId, targetSessionKey);
-        if (!followup) {
-          throw new Error("Expected retained child result custody");
+      const admitting = createDeferredCore();
+      const allowAdmission = createDeferredCore();
+      const callGateway = mockGateway(async (request) => {
+        if (request.method === "agent") {
+          admitting.resolve();
+          await allowAdmission.promise;
+          admitted.resolve();
+          return { runId, status: "accepted" };
         }
-        completion = SessionFollowupCompletion.bind(followup);
-        followup.completion = completion;
-        completion.markAccepted(runId);
-        admitted.resolve();
-        return { runId, status: "accepted" };
+        if (request.method !== "agent.wait" || !isRecord(request.params)) {
+          return unexpectedRequest(request);
+        }
+        const { timeoutMs } = request.params;
+        // The Gateway answers a wait at its deadline unless the run settles first.
+        const expired = await new Promise<boolean>((resolve) => {
+          const timer = setTimeout(() => resolve(true), Number(timeoutMs));
+          void finish.promise.then(() => {
+            clearTimeout(timer);
+            resolve(false);
+          });
+        });
+        return expired
+          ? { runId, status: "timeout" }
+          : { status: "ok", terminalReply: { disposition: "visible", text: "Task complete" } };
       }, true);
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       const deadline = Date.now() + 30_000 + timeoutSeconds * 1000;
@@ -560,14 +553,12 @@ describe("sessions_send dispatch admission", () => {
                   gatewayContextResolver: () => context,
                   receiptAuthority: () => true,
                 },
-                () => {
-                  invocationStarted = true;
-                  return execute(
+                () =>
+                  execute(
                     createTool({ agentSessionKey: requesterSessionKey, callGateway }),
                     "send-followup",
                     { timeoutSeconds },
-                  );
-                },
+                  ),
               );
             } finally {
               participants.close();
@@ -579,11 +570,10 @@ describe("sessions_send dispatch admission", () => {
           return value;
         });
       try {
-        await assertPendingAtGate(capturing.promise, pending, "Reply-source capture");
+        await assertPendingAtGate(admitting.promise, pending, "Child dispatch");
         expect.soft(liveness.view.deadlineAtMs).toBe(deadline);
         await vi.advanceTimersByTimeAsync(2000);
-        expect(runSessionsSendA2AFlow).not.toHaveBeenCalled();
-        allowCapture.resolve();
+        allowAdmission.resolve();
         await assertPendingAtGate(admitted.promise, pending, "Child admission");
         if (timeoutSeconds > 1) {
           await vi.advanceTimersByTimeAsync(900_001);
@@ -591,33 +581,21 @@ describe("sessions_send dispatch admission", () => {
           await vi.advanceTimersByTimeAsync(299_999);
           expect.soft(result).toMatchObject({ status: "accepted", runId });
         }
-        await completion!.settle(runId, {
-          status: "ok",
-          replyText: "Task complete",
-          terminalReply: { disposition: "visible", text: "Task complete" },
-        });
-        completion!.finishExecution(runId);
+        finish.resolve();
         await vi.advanceTimersByTimeAsync(0);
         if (timeoutSeconds === 1) {
           expect((await pending).details).toMatchObject({ status: "ok", reply: "Task complete" });
-          expect(runSessionsSendA2AFlow).not.toHaveBeenCalled();
         } else {
-          expect(runSessionsSendA2AFlow).toHaveBeenCalledWith(
-            expect.objectContaining({
-              reply: expect.objectContaining({ replyText: "Task complete" }),
-            }),
-          );
-          source.release();
-          expect(readGatewayDeviceSourceAuthority(source.isCurrent)?.()).toBe(true);
+          // A reply after the wait stays in the target session; nothing reports it later.
+          expect(requestParams(callGateway, "agent.wait")).toHaveLength(1);
+          expect(requestParams(callGateway, "send")).toHaveLength(0);
         }
       } finally {
         vi.useRealTimers();
-        allowCapture.resolve();
+        allowAdmission.resolve();
         finish.resolve();
-        completion?.close();
         await pending;
         liveness.close();
-        heldCapture.mockRestore();
         source.release();
       }
     },
@@ -629,7 +607,7 @@ describe("sessions_send dispatch admission", () => {
     const originalRoute = { channel: "telegram", accountId: "default", to: "original-recipient" };
     const laterRoute = { channel: "telegram", accountId: "other", to: "later-recipient" };
     const entry = { sessionId: sourceId, updatedAt: 1, lifecycleRevision: "original-generation" };
-    const settled = await trackActualReplyFlow();
+    const selfReply = trackSelfReply();
     await putSession(sourceKey, {
       ...entry,
       delivery: normalizeSessionDeliveryState({ context: originalRoute }),
@@ -670,7 +648,7 @@ describe("sessions_send dispatch admission", () => {
       expect(tool).toBeDefined();
       const result = await execute(tool!, "self-followup", { sessionKey: sourceKey });
       expect(result.details).toMatchObject({ status: "accepted", delivery: { status: "pending" } });
-      await settled.promise;
+      await selfReply.settle();
       expect.soft(requestParams(callGateway, "agent")).toEqual([
         expect.objectContaining({
           ...originalRoute,
@@ -761,7 +739,6 @@ describe("sessions_send dispatch admission", () => {
       } else {
         expect.soft(result.details).not.toHaveProperty("sentBeforeError");
       }
-      expect.soft(runSessionsSendA2AFlow).not.toHaveBeenCalled();
       expect.soft(requestParams(callGateway, "agent")).toHaveLength(1);
       expect.soft(requestParams(callGateway, "agent.wait")).toHaveLength(0);
     },

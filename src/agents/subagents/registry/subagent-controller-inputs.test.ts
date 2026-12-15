@@ -20,10 +20,7 @@ import { createAgentDatabaseStartupObservation } from "../../../state/agent-data
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { reserveSubagentCompletionControllerSource as reserveCompletion } from "../announce/subagent-announce-controller-source.js";
-import {
-  hasSubagentControllerInput as hasInput,
-  retireSubagentControllerInputs as retireInputs,
-} from "./subagent-controller-inputs.js";
+import { retireSubagentControllerInputs as retireInputs } from "./subagent-controller-inputs.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
@@ -40,11 +37,9 @@ function expectRetired(
   selected: SessionControllerInput,
   ...untouched: SessionControllerInput[]
 ) {
-  expect(hasInput(entry)).toBe(true);
   retireInputs(entry);
   expect(selected.abortSignal.aborted).toBe(true);
   untouched.forEach((input) => expect(input.abortSignal.aborted).toBe(false));
-  expect(hasInput(entry)).toBe(false);
 }
 
 function child(overrides: Partial<SubagentRunRecord> = {}) {
@@ -99,8 +94,6 @@ it("retires only the exact legacy completion source in its physical requester", 
     reserve(completionId, { sessionKey: "other-requester" }),
     reserve(completionId, { agentId: "research" }),
   ];
-  expect(hasInput(entry)).toBe(false);
-
   const exact = reserve(completionId);
   expectRetired(entry, exact, ...unrelated);
 });
@@ -134,14 +127,14 @@ it.each(["default", "custom", "memory"] as const)(
       inputs.push(input);
       try {
         expect(input.target?.storeScope).toBe(layout === "memory" ? physicalStore : logicalStore);
-        expect(hasInput(entry)).toBe(true);
         const target = expectDefined(input.target, "Requester reservation target");
         // A later binding can change the mailbox observation, but not this source's store.
         bindSessionControllerEntryTarget(
           input.mailbox.owner,
           captureSessionTarget({ ...target, physicalStorePath: physicalStore + ".other" }),
         );
-        expect(hasInput({ ...entry, requesterStorePath: physicalStore + ".other" })).toBe(false);
+        retireInputs({ ...entry, requesterStorePath: physicalStore + ".other" });
+        expect(input.abortSignal.aborted).toBe(false);
         expectRetired(entry, input);
       } finally {
         retireSessionControllerInput(input);
@@ -217,8 +210,6 @@ it.each<[string, string, Partial<SubagentRunRecord> | undefined]>([
     const scope = { sessionKey: requesterSessionKey };
     const obsolete = reserve(`${batchPrefix}:child-a,child-b,child-c:yield-4`, scope);
     const foreignOnly = reserve(`${batchPrefix}:child-c:yield-4`, scope);
-    expect(hasInput(entry)).toBe(false);
-
     const surviving = reserve(`${batchPrefix}:child-a,child-b:yield-4`, scope);
     expectRetired(entry, surviving, obsolete, foreignOnly);
   },
@@ -234,8 +225,6 @@ it("keeps a pause notice's singleton identity separate from its completion batch
   subagentRuns.set("child-b", child({ runId: "child-b", requesterSettleWake: { ...wake } }));
   const completionBatch = reserve("requester-settle:main:global:child-a,child-b:yield-4");
   const groupedPause = reserve("requester-settle:main:global:child-a,child-b:yield-4:pause");
-  expect(hasInput(entry)).toBe(false);
-
   const pause = reserve("requester-settle:main:global:child-a:yield-4:pause");
   expectRetired(entry, pause, completionBatch, groupedPause);
 });
@@ -250,8 +239,6 @@ it("retires unclaimed reservations while a selected turn retains its input", asy
 
   expect(selected.abortSignal.aborted).toBe(false);
   expect(queued.abortSignal.aborted).toBe(true);
-  expect(hasInput(entry)).toBe(true);
   releaseSessionControllerClaim(claim);
   await claim.settlement.promise;
-  expect(hasInput(entry)).toBe(false);
 });

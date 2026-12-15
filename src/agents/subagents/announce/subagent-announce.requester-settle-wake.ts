@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { withGoalContinuationSettlement } from "../../../auto-reply/reply/goal-continuation-return.js";
 import { getRuntimeConfig } from "../../../config/config.js";
-import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
 import { getSharedGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { markNetworkChildResult } from "../../../sessions/session-controller.child-result.js";
 import {
@@ -12,10 +11,6 @@ import { isCronSessionKey } from "../../../sessions/session-key-utils.js";
 import { normalizeDeliveryContext } from "../../../utils/delivery-context.shared.js";
 import { isAgentRunRestartAbortReason } from "../../run-termination.js";
 import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
-import {
-  getFollowupForCohort,
-  withFollowupSuccessor,
-} from "../completion/session-followup-completion.js";
 import { SubagentCompletionSourceChangedError } from "../completion/subagent-completion-admission.store.js";
 import {
   hasConsumedRequesterInput,
@@ -271,17 +266,10 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
   }
   const waitForDescendants = (facts: NonNullable<typeof initialDescendants>) =>
     !pauseNotice && waitForRequesterDescendants(facts, frozen, params.onDescendantsPending);
-  // A followup caller awaits one reply, so only the partition that leaves nothing pending
-  // continues it; earlier partitions wake the requester as ordinary settle turns.
-  const followup =
-    pauseNotice || pendingMembers.length > 0 ? undefined : getFollowupForCohort(settledBatch);
   const readRequesterRun = (
     continuationRunId?: string,
     matchesContinuation?: (entry: SubagentRunRecord, continuationRunId: string) => boolean,
   ) => {
-    if (followup) {
-      return undefined;
-    }
     const latest = getLatestLiveSubagentRunByChildSessionKey(
       requesterSessionKey,
       undefined,
@@ -418,17 +406,6 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       if (dispatchAccepted) {
         return true;
       }
-      if (followup) {
-        try {
-          followup.assertCurrent();
-          return true;
-        } catch (error) {
-          if (isOperatorAuthorityUnavailable(error)) {
-            throw error;
-          }
-          return false;
-        }
-      }
       return isRequesterRunCurrent(getRequesterRun(), directIdempotencyKey);
     };
     const areCompletionRowsCurrent = () => {
@@ -450,7 +427,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       requesterSessionId: requesterEntry.sessionId,
       requesterAgentId,
       batch: settledBatch,
-      // Like a followup, the yield's automation authority continues on the last partition.
+      // The yield's automation authority continues on the last partition.
       rearmGeneration:
         state.requesterYieldBatch && pendingMembers.length === 0
           ? state.rearmGeneration
@@ -652,18 +629,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
         );
       };
       try {
-        delivery = await withSubagentProgressDraft(settledBatch, directIdempotencyKey, () =>
-          followup
-            ? withFollowupSuccessor(
-                followup.successor(settledBatch, directIdempotencyKey, () => {
-                  if (!isSourceSessionEffectsAllowed()) {
-                    throw new Error("Followup completion cohort changed.");
-                  }
-                }),
-                dispatch,
-              )
-            : dispatch(),
-        );
+        delivery = await withSubagentProgressDraft(settledBatch, directIdempotencyKey, dispatch);
       } finally {
         await waitForRequesterDelivery?.();
       }

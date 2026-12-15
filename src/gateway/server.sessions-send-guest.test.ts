@@ -10,7 +10,6 @@ import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply
 import type { AgentCommandGatewayIngressOpts as IngressCommand } from "../agents/command/types.js";
 import * as preparedRuntime from "../agents/prepared-model-runtime.js";
 import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
-import * as replyDelivery from "../agents/tools/sessions-send-tool.a2a.js";
 import { createSessionsSendTool } from "../agents/tools/sessions-send-tool.js";
 import { withPersonalToolTurn } from "../auto-reply/reply/personal-tool-turn.test-support.js";
 import { writeConfigFile } from "../config/io.js";
@@ -24,6 +23,7 @@ import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import { getLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import * as inProcessDispatch from "./server-plugin-in-process-dispatch.js";
 import { dispatchGatewayMethodInProcess } from "./server-plugin-in-process-dispatch.js";
 import { captureGatewayKernel } from "./server.capture-kernel.test-support.js";
 import { startGatewayServerHarness, type GatewayServerHarness } from "./server.e2e-ws-harness.js";
@@ -290,9 +290,8 @@ it.for(["success", "failure", "cancelled"] as const)(
           const accepted = await readInput();
           expect(JSON.stringify(accepted.transcript)).toContain(MESSAGE);
           expect(JSON.stringify(accepted.transcript)).not.toContain("missing scope");
-          expect(JSON.stringify(warnings)).not.toContain("sessions_send reply flow failed");
           expect(JSON.stringify(warnings)).not.toContain(
-            "sessions_send reply flow admission failed",
+            "sessions_send self reply admission failed",
           );
           if (outcome === "success") {
             expect((await observe()).status).toBe("ok");
@@ -318,7 +317,8 @@ it("rejects late self-followup delivery after the accepted session is replaced",
 }) => {
   const entered = createDeferred();
   const finish = createDeferred();
-  const delivery = vi.spyOn(replyDelivery, "runSessionsSendA2AFlow");
+  const dispatch = vi.spyOn(inProcessDispatch, "dispatchGatewayMethodInProcess");
+  const sends = () => dispatch.mock.calls.filter(([method]) => method === "send");
   try {
     await withFollowup(async ({ send, runId, waitForCompletion, invalidateAccepted }) => {
       agentCommandMock.mockImplementation(async (input) => {
@@ -348,7 +348,7 @@ it("rejects late self-followup delivery after the accepted session is replaced",
           expect((await waitForGatewayActiveWork(10_000)).drained).toBe(true);
           expect(agentCommandMock).toHaveBeenCalledOnce();
           // Session replacement must not redirect the returned notice or source-channel send.
-          expect(delivery).not.toHaveBeenCalled();
+          expect(sends()).toEqual([]);
         } finally {
           finish.resolve();
         }
@@ -356,7 +356,7 @@ it("rejects late self-followup delivery after the accepted session is replaced",
     }, true);
   } finally {
     finish.resolve();
-    delivery.mockRestore();
+    dispatch.mockRestore();
   }
 });
 

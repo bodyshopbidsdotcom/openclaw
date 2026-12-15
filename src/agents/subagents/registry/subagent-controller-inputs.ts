@@ -74,9 +74,6 @@ function* subagentControllerInputs(entry: SubagentRunRecord) {
   }
 }
 
-export const hasSubagentControllerInput = (entry: SubagentRunRecord): boolean =>
-  !subagentControllerInputs(entry).next().done;
-
 /** Claimed turns revalidate at execution; retire only this obligation's unclaimed inputs. */
 export function retireSubagentControllerInputs(entry: SubagentRunRecord): void {
   captureSubagentControllerInputRetirement(entry)();

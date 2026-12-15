@@ -32,8 +32,6 @@ const callGatewayMock = vi.fn();
 const inProcessCreationMock = vi.fn(
   async (..._args: [unknown, unknown, unknown]): Promise<unknown> => ({}),
 );
-type A2AFlow = typeof import("./sessions-send-tool.a2a.js").runSessionsSendA2AFlow;
-const runSessionsSendA2AFlow = vi.hoisted(() => vi.fn<A2AFlow>());
 // Default false mirrors running outside a gateway process; the trusted-creation
 // regression test flips it on and restores it.
 let inProcessGatewayContextAvailable = false;
@@ -58,10 +56,6 @@ vi.mock("./in-process-gateway.js", () => ({
   runWithGatewayToolContinuationContext: async <T>(run: () => Promise<T>): Promise<T> => run(),
 }));
 
-// mock-isolation: Exercise send orchestration without starting A2A agent turns.
-vi.mock("./sessions-send-tool.a2a.js", () => ({
-  runSessionsSendA2AFlow,
-}));
 // mock-isolation: Participant persistence is separate from this mocked Gateway boundary.
 vi.mock("../../sessions/session-participant-recording.js", () => ({
   recordSessionParticipantBestEffort: vi.fn(),
@@ -212,7 +206,6 @@ function resolveReplyTarget(sessionKey: string) {
 
 beforeEach(async () => {
   callGatewayMock.mockReset();
-  runSessionsSendA2AFlow.mockReset();
   setRuntimeConfigSnapshot({
     session: { scope: "per-sender", mainKey: "main" },
     tools: { agentToAgent: { enabled: false } },
@@ -436,7 +429,6 @@ describe("sessions_send gating", () => {
         targetDisposition: "queued",
         delivery: { status: "skipped" },
       });
-      expect(runSessionsSendA2AFlow).not.toHaveBeenCalled();
       expect(
         callGatewayMock.mock.calls.filter(([request]) => request.method === "agent.wait"),
       ).toHaveLength(timeoutSeconds);
@@ -596,18 +588,14 @@ describe("sessions_send gating", () => {
       expect(details).toMatchObject({ status: "no_reply", sessionKey: targetSessionKey, message });
       expect(details.reply).toBeUndefined();
       expect(details.delivery).toBeUndefined();
-      expect(runSessionsSendA2AFlow).not.toHaveBeenCalled();
       expect(
         callGatewayMock.mock.calls.some(([request]) => request.method === "chat.history"),
       ).toBe(false);
     },
   );
 
-  it("detaches fire-and-forget A2A work from parent transcript ownership", async () => {
-    let inheritedFence: ReturnType<typeof getOwnedSessionTranscriptWriterFence>;
-    runSessionsSendA2AFlow.mockImplementationOnce(async () => {
-      inheritedFence = getOwnedSessionTranscriptWriterFence();
-    });
+  it("detaches fire-and-forget self-send work from parent transcript ownership", async () => {
+    let inheritedFence: ReturnType<typeof getOwnedSessionTranscriptWriterFence> | null = null;
     let parentTranscriptWriteCalls = 0;
     const parentTranscriptWrite = async <T>(run: () => Promise<T> | T): Promise<T> => {
       parentTranscriptWriteCalls += 1;
@@ -624,20 +612,25 @@ describe("sessions_send gating", () => {
         withTranscriptWrite: parentTranscriptWrite,
       },
       async () => {
-        mockTargetRun(MAIN_AGENT_SESSION_KEY, "run-detached-self-send", {});
+        mockTargetRun(MAIN_AGENT_SESSION_KEY, "run-detached-self-send", {
+          "agent.wait": () => {
+            inheritedFence = getOwnedSessionTranscriptWriterFence();
+            return { status: "ok", terminalReply: { disposition: "empty" } };
+          },
+        });
         await sendDetails(
           { sessionKey: MAIN_AGENT_SESSION_KEY, message: "ping", timeoutSeconds: 0 },
           createMainSessionsSendTool({ agentSessionKey: MAIN_AGENT_SESSION_KEY }),
         );
       },
     );
-    await vi.waitFor(() => expect(runSessionsSendA2AFlow).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(inheritedFence).not.toBeNull());
 
     expect(inheritedFence).toBeUndefined();
     expect(parentTranscriptWriteCalls).toBe(0);
   });
 
-  it("canonicalizes aliased requester keys for same-session A2A delivery", async () => {
+  it("canonicalizes aliased requester keys for same-session reply delivery", async () => {
     const tool = createMainSessionsSendTool({ agentSessionKey: "main" });
     mockTargetRun(MAIN_AGENT_SESSION_KEY, "run-alias-fire-and-forget", {});
 
@@ -646,10 +639,15 @@ describe("sessions_send gating", () => {
       tool,
     );
 
-    expect(details).toMatchObject({ status: "accepted", sessionKey: MAIN_AGENT_SESSION_KEY });
-    const flowParams = runSessionsSendA2AFlow.mock.calls[0]?.[0];
-    expect(flowParams?.requesterSessionKey).toBe(MAIN_AGENT_SESSION_KEY);
-    expect(flowParams?.targetSessionKey).toBe(MAIN_AGENT_SESSION_KEY);
+    // Only a recognized self-send keeps a pending reply to its own conversation.
+    expect(details).toMatchObject({
+      status: "accepted",
+      sessionKey: MAIN_AGENT_SESSION_KEY,
+      delivery: { status: "pending" },
+    });
+    await vi.waitFor(() =>
+      expect(callGatewayMock.mock.calls.map(([request]) => request.method)).toContain("agent.wait"),
+    );
   });
 
   it("caps oversized timeoutSeconds before waiting for the target run", async () => {

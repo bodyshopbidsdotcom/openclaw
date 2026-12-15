@@ -17,7 +17,6 @@ import {
   stopSessionExecProcesses,
 } from "../../bash-process-control.js";
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../../embedded-agent-runner/runs.js";
-import { retireRequesterFollowupAuthority } from "../requester-cron-authority.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
 import type { SubagentKillSession } from "./subagent-control-session.js";
 import { subagentRegistryLog as log } from "./subagent-registry-lifecycle-log.js";
@@ -130,7 +129,6 @@ export function assertCapturedSubagentExecutionCurrent(
 /** Retires the registry projection; controller source settlement retains physical cleanup. */
 export function retireSubagentGatewayBinding(observed: SubagentRunRecord): void {
   const entry = getCurrentSubagentRunOwner(subagentRuns, observed) ?? observed;
-  retireRequesterFollowupAuthority(entry);
   const runtimeKey = getSubagentRunRuntimeKey(entry);
   if (!retiredExecutions.has(runtimeKey)) {
     const execution = getRpcSourceForGateway(entry.runId, getGatewayContextResolver(entry));

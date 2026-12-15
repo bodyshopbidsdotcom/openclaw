@@ -38,7 +38,7 @@ import {
   retireSubagentObligationsInContext,
   scheduleRequesterSettleWake,
 } from "./subagent-registry-lifecycle-wake.js";
-import { getCurrentSubagentRunOwner, subagentRuns } from "./subagent-registry-memory.js";
+import { getCurrentSubagentRunOwner } from "./subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
@@ -47,7 +47,6 @@ import {
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import { hasPendingRequesterSettlement } from "./subagent-registry-requester-wake-mutation.js";
 import {
-  adoptSubagentRunForRequesterTurnInRuns,
   commitRequesterTransfer,
   markRequesterTurnYieldedInRuns,
   settleRequesterTurnAfterSessionSpawns,
@@ -496,25 +495,6 @@ export class SubagentLifecycleController {
     assertCurrent: () => void,
     options?: { requesterNotified?: boolean },
   ) => retireSubagentObligationsInContext(this, entry, assertCurrent, options);
-
-  adoptSubagentRunForRequesterTurn = (
-    params: Omit<Parameters<typeof adoptSubagentRunForRequesterTurnInRuns>[0], "runs">,
-  ) => {
-    if (this.newerGenerationOwnsSession(params.expected)) {
-      return Promise.resolve(undefined);
-    }
-    return adoptSubagentRunForRequesterTurnInRuns({
-      ...params,
-      runs: this.options.runs,
-      assertCurrent: () =>
-        subagentRuns.runWithCompletionAuthority(params.expected, () => {
-          params.assertCurrent();
-          if (this.newerGenerationOwnsSession(params.expected)) {
-            throw new Error("Steered completion no longer owns its execution");
-          }
-        }),
-    });
-  };
 
   private prepareRequesterInitialTransfer(
     assertCurrent?: () => void,
