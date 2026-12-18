@@ -105,7 +105,11 @@ export function buildRequesterSettleWakeMessage(params: {
       : params.yieldedFinalDeliverable
         ? "[Subagent Context] Child results are internal input, not a message from the user. Write your answer to the user of the original conversation, addressed to them directly, under that conversation's normal reply rules: if replies there must go through the message tool, send your answer with it. Continue any unfinished work, and avoid repeating an update already delivered."
         : params.requireVisibleReply
-          ? "[Subagent Context] Child completion delivery is internal; the original user request still requires your visible final answer only after the requested outcome is complete or genuinely blocked."
+          ? `[Subagent Context] Child completion delivery is internal; the original user request still requires your visible final answer only after the requested outcome is complete or genuinely blocked.${
+              params.requesterIsSubagent
+                ? ""
+                : ` If you already delivered that answer another way (for example with sessions_send or the message tool), reply ONLY: ${SILENT_REPLY_TOKEN}.`
+            }`
           : "[Subagent Context] Review the settled results and continue any unfinished work. Avoid repeating a consolidated final answer that was already delivered.",
     ...(modelRouteChange
       ? [
