@@ -78,18 +78,13 @@ describe("Gateway dispatch run ownership", () => {
     const f = createDispatch(true);
     const owner = SessionFollowupCompletion.bind({
       runId: f.runId,
-      requesterSessionKey: "agent:main:parent",
-      requesterSessionId: "requester-session",
-      requesterAgentId: "main",
-      targetAgentId: "main",
       targetSessionKey: f.sessionKey,
       custody: {
-        run: (work) => work(),
-        runWithRequester: (work) => work(),
         assertCurrent: vi.fn(),
         signal: new AbortController().signal,
         release: vi.fn(),
       },
+      getSourceReplyDeliveryMode: () => "automatic",
     });
     onTestFinished(() => owner.close());
     const dispatch = (
@@ -424,7 +419,7 @@ describe("Gateway dispatch run ownership", () => {
         await expect(reply).resolves.toMatchObject(
           replacement === "removed-by-abort"
             ? { status: "error", stopReason: "rpc" }
-            : { status: "ok", replyText: "Original result" },
+            : { status: "ok" },
         );
       }
       if (replacement !== "removed-by-abort") {
@@ -514,11 +509,7 @@ describe("Gateway dispatch run ownership", () => {
       ]);
     });
     await dispatch(successor.runId, successorEntry);
-    await expect(owner.take()).resolves.toMatchObject({
-      status: "ok",
-      replyText: fullReply,
-      terminalReply,
-    });
+    await expect(owner.take()).resolves.toMatchObject({ status: "ok", yielded: false });
   });
 
   it.each<[string, Partial<AgentCommandDeliveryResult["meta"]>, string, string | undefined]>([
@@ -542,10 +533,6 @@ describe("Gateway dispatch run ownership", () => {
       await dispatch();
       const result = await owner.take();
       expect(result).toMatchObject({ status, ...(stopReason ? { stopReason } : {}) });
-      if (meta.terminalReply) {
-        expect(result?.terminalReply).toEqual(meta.terminalReply);
-        expect(result?.replyText).toBeUndefined();
-      }
     },
   );
 

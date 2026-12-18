@@ -10,7 +10,10 @@ import {
 import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import { createTestRegistry } from "../../../test-utils/channel-plugins.js";
 import { extractMessagingToolSend } from "../../embedded-agent-messaging-extraction.js";
-import { resolvePrivateCompletionDeliveryResult } from "./subagent-announce-obligation.js";
+import {
+  resolveDirectAnnounceResponse,
+  type DirectAnnounceResponseContext,
+} from "./subagent-announce-obligation.js";
 
 const THREAD_ID = "1111111111111111111";
 const PARENT_ID = "2222222222222222222";
@@ -28,6 +31,31 @@ const settleTurnContext = {
   currentChannelId: `channel:${THREAD_ID}`,
   currentThreadId: THREAD_ID,
 };
+
+// A parent-only settle turn is credited only by a send to the requester's own source.
+const parentOnlySettle: DirectAnnounceResponseContext = {
+  params: {
+    sourceTool: "subagent_settle",
+    expectsCompletionMessage: true,
+    requesterIsSubagent: false,
+  },
+  parentOnly: true,
+  requesterSessionBound: true,
+  replyExpectation: undefined,
+  deliveryTarget: threadOrigin,
+  shouldDeliverAgentFinal: false,
+  requiresMessageToolDelivery: false,
+  isSubagentCompletion: true,
+  hasSuccessfulTrustedSubagentNoOutputCompletion: false,
+  hasRequiredSubagentNoOutputCompletion: false,
+  subagentDirectMessageCompletionRequiresMessageTool: false,
+  effectiveDirectOrigin: threadOrigin,
+  requesterSessionOrigin: threadOrigin,
+};
+
+function settleDecision(response: Record<string, unknown>) {
+  return resolveDirectAnnounceResponse(parentOnlySettle, response);
+}
 
 let snapshot: ReturnType<typeof captureActivePluginRegistrySnapshot>;
 
@@ -69,9 +97,7 @@ describe("Discord thread requester settle delivery", () => {
 
     expect(send).toMatchObject({ provider: "discord", to: `channel:${THREAD_ID}` });
     expect(send?.threadId).toBe(THREAD_ID);
-    expect(
-      resolvePrivateCompletionDeliveryResult(response, threadOrigin).requesterVisibleFinalDelivered,
-    ).toBe(true);
+    expect(settleDecision(response)).toMatchObject({ requesterVisibleFinalDelivered: true });
   });
 
   it("does not credit a send to the thread's parent channel", () => {
@@ -79,8 +105,6 @@ describe("Discord thread requester settle delivery", () => {
 
     expect(send?.threadId).toBeUndefined();
     expect(send?.threadImplicit).toBeUndefined();
-    expect(
-      resolvePrivateCompletionDeliveryResult(response, threadOrigin).requesterVisibleFinalDelivered,
-    ).toBeUndefined();
+    expect(settleDecision(response)).not.toHaveProperty("requesterVisibleFinalDelivered");
   });
 });

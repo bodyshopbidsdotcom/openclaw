@@ -1,10 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import { promoteGoalContinuationYield } from "../../../auto-reply/reply/goal-continuation-return.js";
 import type { ProgressContinuationState } from "../../../channels/progress-continuation.js";
-import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { AcceptedSessionSpawn } from "../../accepted-session-spawn.js";
-import type { OperationalRunInstanceRef } from "../../operational-run-instance.js";
 import { promoteFollowupYield } from "../completion/session-followup-completion.js";
 import {
   promoteRequesterCronAuthority,
@@ -13,11 +11,10 @@ import {
 import { promoteRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { resolveRecordedRequester } from "./subagent-child-owner-match.js";
 import { hasSubagentKill, isSubagentCompletionCancelled } from "./subagent-control-kill-intent.js";
-import { hasSubagentControllerInput } from "./subagent-controller-inputs.js";
 import { isSubagentRetirementSettled } from "./subagent-delivery-state.js";
 import { trackSubagentProgressYield } from "./subagent-progress-draft.js";
 import { SESSION_DELIVERY_DEADLINE_MS } from "./subagent-registry-helpers.js";
-import { getSubagentSessionReadLookup, subagentRuns } from "./subagent-registry-memory.js";
+import { getSubagentSessionReadLookup } from "./subagent-registry-memory.js";
 import {
   mutateSubagentRuns,
   SubagentRegistryMutationRejectedError,
@@ -33,7 +30,6 @@ import {
   owesRequesterCompletion,
 } from "./subagent-requester-settle-identity.js";
 import {
-  hasPendingRequesterTurnResult,
   hasRequesterTurnYielded,
   isSubagentPausedByYield,
   hasRequesterTurn,
@@ -52,77 +48,6 @@ import {
   isRetainedUnendedSubagentRun,
 } from "./subagent-run-liveness.js";
 import { getSubagentSessionStartedAt } from "./subagent-session-metrics.js";
-
-/** Accepted steering keeps the child's execution and transfers only its requester-turn claim. */
-export async function adoptSubagentRunForRequesterTurnInRuns(params: {
-  expected: SubagentRunRecord;
-  requesterSessionKey: string;
-  requesterAgentId: string;
-  requesterTurnRunId: string;
-  requesterRunInstance?: OperationalRunInstanceRef;
-  assertCurrent: () => void;
-  runs: Map<string, SubagentRunRecord>;
-}): Promise<AcceptedSessionSpawn | undefined> {
-  const requesterTurnRunId = params.requesterTurnRunId.trim();
-  return mutateSubagentRuns(
-    [params.expected.runId],
-    (rows) => {
-      const entry = rows.get(params.expected.runId);
-      if (
-        !entry ||
-        !(
-          requesterTurnRunId.length > 0 &&
-          isSameSubagentRunOwner(entry, params.expected) &&
-          entry.requesterSessionKey === params.requesterSessionKey &&
-          resolveRecordedRequester(entry) === params.requesterAgentId &&
-          (!hasPendingRequesterTurnResult(entry) || hasRequesterTurn(entry, requesterTurnRunId)) &&
-          entry.expectsCompletionMessage === true &&
-          entry.collect !== true &&
-          !isSubagentCompletionCancelled(entry) &&
-          entry.cleanupCompletedAt === undefined &&
-          !hasSubagentControllerInput(entry) &&
-          (entry.requesterSettleWake?.batchRunIds === undefined
-            ? entry.requesterSettleWake?.requesterYieldBatch !== true
-            : entry.requesterSettleWake.batchRunIds.length === 1 &&
-              entry.requesterSettleWake.batchRunIds[0] === entry.runId) &&
-          (entry.requesterSettleWake?.requesterYieldBatch !== true ||
-            entry.requesterSettleWake.rearmGeneration !== undefined) &&
-          (entry.delivery?.status === "pending" || entry.delivery?.status === "failed")
-        )
-      ) {
-        return { value: undefined };
-      }
-      const accepted: AcceptedSessionSpawn = {
-        runId: entry.taskRunId ?? entry.runId,
-        childSessionKey: entry.childSessionKey,
-        expectsCompletionMessage: true,
-      };
-      if (hasRequesterTurn(entry, requesterTurnRunId)) {
-        subagentRuns.bindRequesterRunInstance(entry, params.requesterRunInstance);
-        return { value: accepted };
-      }
-      const next = structuredClone(entry);
-      next.requesterTurnRunId = requesterTurnRunId;
-      next.requesterTurnYielded = undefined;
-      if (next.requesterSettleWake?.requesterYieldBatch === true) {
-        delete next.requesterSettleWake.requesterYieldBatch;
-        delete next.requesterSettleWake.batchRunIds;
-      }
-      return { value: accepted, postimages: new Map([[entry.runId, next]]) };
-    },
-    {
-      runs: params.runs,
-      context: captureOpenClawStateWorkerContext(),
-      assertCurrent: params.assertCurrent,
-      onPublished: (postimages) => {
-        const entry = postimages.get(params.expected.runId);
-        if (entry) {
-          subagentRuns.bindRequesterRunInstance(entry, params.requesterRunInstance);
-        }
-      },
-    },
-  );
-}
 
 export type RequesterInitialTransfer = (params: {
   entries: readonly SubagentRunRecord[];

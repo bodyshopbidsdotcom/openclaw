@@ -4,11 +4,6 @@ import type { ExecPolicyOverrides } from "../exec-defaults.js";
 import type { PreparedSessionPermissionPolicy } from "../tool-fs-policy.types.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
 
-export type AgentStepSession = {
-  sessionId: string;
-  lifecycleRevision?: string;
-};
-
 export type SessionsSendToolOptions = {
   swarmCollector?: boolean;
   sessionPermissionPolicy?: PreparedSessionPermissionPolicy;

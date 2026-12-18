@@ -2,11 +2,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { resolveExactSubagentCompletionEvent } from "../../agents/subagents/announce/subagent-announce-handoff.js";
-import {
-  readFollowupRequest,
-  readFollowupSuccessor,
-  SessionFollowupCompletion,
-} from "../../agents/subagents/completion/session-followup-completion.js";
+import { readFollowupSuccessor } from "../../agents/subagents/completion/session-followup-completion.js";
 import type {
   FollowupCompletionOwner,
   FollowupSuccessor,
@@ -120,19 +116,6 @@ export async function prepareGatewaySubagentRun(params: {
     };
   }
   const sessionKey = params.resolvedSessionKey?.trim();
-  const request = sessionKey ? readFollowupRequest(params.runId, sessionKey) : undefined;
-  if (request) {
-    if (request.requesterSessionKey !== params.inputProvenance?.sourceSessionKey) {
-      throw new Error("Follow-up requester does not match its completion custody.");
-    }
-    const completion = SessionFollowupCompletion.bind(request, params.assertResumeAdmissionCurrent);
-    request.completion = completion;
-    return {
-      pluginSubagent: false,
-      reactivateSubagent: false,
-      followupCompletion: completion,
-    };
-  }
   const internalOwner = params.client?.internal?.agentRunTracking;
   const interSession = params.inputProvenance?.kind === "inter_session";
   const pluginSubagent = Boolean(

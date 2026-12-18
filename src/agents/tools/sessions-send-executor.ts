@@ -15,7 +15,6 @@ import {
   lookupFailedOperationMessage,
   sessionOwnershipLookupFailure,
 } from "../../plugin-sdk/session-visibility-internal.js";
-import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import {
   classifySessionKeyShape,
   isUnscopedSessionKeySentinel,
@@ -26,7 +25,6 @@ import { isCronRunSessionKey, parseAgentSessionKey } from "../../sessions/sessio
 import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
 import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
-import { bindRequesterYieldCronAuthority } from "../cron-creator-authority-context.js";
 import { RESTART_RECOVERY_INTERRUPTION_NOTE } from "../restart-recovery-prompt.js";
 import { CollectorContinuationError } from "../subagents/collector-input-contract.js";
 import { visibleParentInputProvenance } from "../subagents/spawn/subagent-capabilities.js";
@@ -48,12 +46,8 @@ import {
   resolveVisibleSessionReference,
 } from "./sessions-helpers.js";
 import { prepareSessionsSendCommunication } from "./sessions-send-communication.js";
-import { dispatchSessionsSendFollowup } from "./sessions-send-followup.js";
+import { finishSessionsSendReply } from "./sessions-send-finish.js";
 import { sendFailure } from "./sessions-send-helpers.js";
-import {
-  finishSessionsSendReply,
-  prepareSessionsSendReplyContext,
-} from "./sessions-send-reply-flow.js";
 import { captureSessionsSendResumeCaller, resumeSessionsSendTask } from "./sessions-send-resume.js";
 import type { createSelfHeldSendRetainer } from "./sessions-send-self-hold.js";
 import { createSessionsSendSessionReaders } from "./sessions-send-session-source.js";
@@ -65,6 +59,8 @@ import {
   notifySessionsSendSession,
   recordSessionsSendForRequester,
   resolveConfiguredAgentMainSessionKey,
+  startSessionsSendAgentRun,
+  trySessionsSendActiveRunDelivery,
 } from "./sessions-send-tool.delivery.js";
 import {
   readSessionsSendContent,
@@ -91,7 +87,6 @@ export async function executeSessionsSend(
 ) {
   opts.signal?.throwIfAborted();
   const requesterOrigin = normalizeDeliveryContext(opts?.requesterOrigin);
-  const withRequesterAuthority = bindRequesterYieldCronAuthority(opts?.requesterTurnRunId);
 
   const promptedAt = Date.now();
   const gatewayCall = opts?.callGateway ?? callAgentToolGatewayRequest;
@@ -358,7 +353,6 @@ export async function executeSessionsSend(
     }),
   );
   const timeoutMs = finiteSecondsToTimerSafeMilliseconds(timeoutSeconds) ?? 0;
-  const replyTimeoutMs = timeoutSeconds === 0 ? 30_000 : timeoutMs;
   const runId = opts?.idempotencyKey ?? crypto.randomUUID();
   const sameSession = requesterSessionKey === resolvedKey && targetAgentId === requesterAgentId;
   // Fire-and-forget self-send remains a channel-delivery path. A synchronous
@@ -620,7 +614,7 @@ export async function executeSessionsSend(
           return attempt.result;
         }
         const ownChild = targetSessionEntry?.spawnedBy === requesterSession.canonicalKey;
-        const startParams: Parameters<typeof dispatchSessionsSendFollowup>[0] = {
+        const startParams: Parameters<typeof startSessionsSendAgentRun>[0] = {
           cfg,
           callGateway: communication.callGateway,
           runId,
@@ -661,74 +655,41 @@ export async function executeSessionsSend(
             });
           },
         };
-        const pluginOwner = getPluginRuntimeGatewayRequestScope()?.sessionSendCompletionOwner;
-        const replyContext = prepareSessionsSendReplyContext({
-          requesterTarget: requesterSession,
-          requesterSessionId: opts?.agentSessionId,
-          callerOwnsCompletion:
-            opts?.completionOwner === "caller" ||
-            access.basis === "scoped-grant" ||
-            Boolean(
-              ownChild &&
-              pluginOwner &&
-              targetSessionEntry?.pluginOwnerId === pluginOwner.pluginId &&
-              pluginOwner.requesterSessionKey === requesterSession.canonicalKey &&
-              pluginOwner.childSessionKey === resolvedKey,
-            ),
-          requesterIsSubagent,
-          ownedTask: communication.ownedTask,
-          isIsolatedCronRequester,
-          targetIsSubagent,
-          targetAcpMode: targetAcpMeta?.mode,
-          requesterSessionKey: requesterSession.canonicalKey,
-          sameSession,
-          targetSession: targetSessionEntry,
-          context: {
-            callGateway: gatewayCall,
-            targetSessionKey: resolvedKey,
-            targetAgentId,
-            displayKey,
-            replyTimeoutMs,
-            requesterSessionKey,
-            requesterAgentId,
-            requesterOrigin,
-            requesterChannel: opts?.agentChannel,
-          },
-        });
-        const { start, completion, registryCompletion } = await dispatchSessionsSendFollowup(
-          startParams,
-          replyContext,
-          {
-            message,
-            ownChild,
-            persistentChildAccess,
-            nativeChild: !targetAcpMeta,
-            requesterSessionKey: requesterSession.canonicalKey,
-            requesterAgentId,
-            requesterTurnRunId: opts?.requesterTurnRunId,
-            targetSession: targetSessionEntry,
-            withRequesterAuthority,
-          },
-        );
-        if (!start.ok && start.selfHeld && retainedSend && targetSessionEntry) {
-          return retainedSend(start.selfHeld, "followup");
+        const active = await trySessionsSendActiveRunDelivery(startParams, ownChild);
+        const start =
+          "ok" in active ? active : await startSessionsSendAgentRun({ ...startParams, ...active });
+        if (!start.ok) {
+          if (start.selfHeld && retainedSend && targetSessionEntry) {
+            return retainedSend(start.selfHeld, "followup");
+          }
+          onAdmissionComplete();
+          return start.result;
         }
         onAdmissionComplete();
         return await finishSessionsSendReply({
           start,
-          completion,
-          registryCompletion,
-          requesterTurnRunId: opts?.requesterTurnRunId,
-          replyContext,
-          targetSession,
+          // Child reports, registered tasks, isolated Cron runs, and host or
+          // scoped-grant callers own their completion; never route it here.
+          selfReply:
+            sameSession &&
+            opts?.completionOwner !== "caller" &&
+            access.basis !== "scoped-grant" &&
+            !requesterIsSubagent &&
+            !communication.ownedTask &&
+            !isIsolatedCronRequester,
+          callGateway: gatewayCall,
           cfg,
+          targetSession,
+          targetAgentId,
+          displayKey,
+          requesterTarget: requesterSession,
+          requesterSessionId: opts?.agentSessionId,
           requesterAgentId,
+          requesterChannel: opts?.agentChannel,
+          requesterOrigin,
           promptedAt,
           timeoutSeconds,
           deadlineAtMs: Date.now() + timeoutMs,
-          signal: opts.signal,
-          targetIsSubagent,
-          isIsolatedCronRequester,
         });
       } finally {
         communication.close();

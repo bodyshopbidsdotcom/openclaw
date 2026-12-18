@@ -232,9 +232,9 @@ sends the whole projected history on every request, and its context edits clear 
 tool uses, so a renewal always has its full block in the same request. Changed instructions
 are always sent in full.
 
-Returned `sessions_send` results carry their success, truncation, and failure
-guidance beside the receiving turn, including recovered deliveries, on embedded
-and CLI backends alike. These instructions keep their wording without changing
+Returned child results carry their success, truncation, and failure guidance
+beside the receiving turn, including recovered deliveries, on embedded and CLI
+backends alike. These instructions keep their wording without changing
 the earlier system prefix.
 Unrelated caller-supplied system instructions retain their existing placement.
 

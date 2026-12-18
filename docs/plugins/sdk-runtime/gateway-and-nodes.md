@@ -167,25 +167,16 @@ true, the start watch is complete. See the
 
 ### Owning a child follow-up completion
 
-A trusted plugin that already durably owns its own child's follow-up notice can
-pass `{ completionOwner: "caller" }` to
-`api.runtime.gateway.request("tools.invoke", params, options)`, with
-`params.name: "sessions_send"`, the canonical requester `params.sessionKey`, and
-the canonical child `params.args.sessionKey`. Other methods, other tools, or an
-invalid `completionOwner` value throw before dispatch.
-
-The declaration belongs only to that plugin's matching own-child invocation;
-nested requests do not inherit it and the existing request lifetime still applies.
-The current child row must carry this plugin's host-recorded ownership. Send
-permission, a trusted installation, or provider/model selection is not ownership.
-An absent or different owner keeps native delivery, including after a session is
-recreated at the same key. Historical native-collector provenance does not grant
-ownership of a later follow-up; registry-owned completions keep their existing path. The host reuses caller-owned completion, not
-a routing hook or new result access. Nonmatching sends keep native delivery.
-Inline, self-send, steering and registry-owned paths are unchanged; inspect the
-returned delivery status. Retain the plugin's obligation across restart and
-submit its notice through `system.enqueueSessionEvent` with a stable
-`idempotencyKey`. That input receipt does not acknowledge the child's result.
+`sessions_send` never reports a child's follow-up result back to the sender, so
+a plugin that wants its own child's follow-up notice owns it. The
+`{ completionOwner: "caller" }` option to
+`api.runtime.gateway.request("tools.invoke", params, options)` is still
+accepted with `params.name: "sessions_send"` and changes nothing; other
+methods, other tools, or an invalid `completionOwner` value throw before
+dispatch. Registry-owned completions keep their existing path. Retain the
+plugin's obligation across restart and submit its notice through
+`system.enqueueSessionEvent` with a stable `idempotencyKey`. That input receipt
+does not acknowledge the child's result.
 
 ### Session resource methods
 

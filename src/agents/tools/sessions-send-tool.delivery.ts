@@ -1,6 +1,5 @@
 import crypto from "node:crypto";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -31,7 +30,6 @@ import {
   buildRunUserTurnIdempotencyKey,
   createUserTurnTranscriptRecorder,
 } from "../../sessions/user-turn-transcript.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { listAgentIds } from "../agent-scope.js";
@@ -50,7 +48,7 @@ import {
 } from "./in-process-gateway.js";
 import { recordSessionToolActionFact } from "./sessions-access.js";
 
-// Bind at dispatch: child followup custody installs its context after tool construction.
+// Bind per dispatch; an accepted send keeps its outcome if the caller retires before the response.
 export const callSessionsSendGateway: AgentToolGatewayRequestCaller = async <T>(
   request: Parameters<AgentToolGatewayRequestCaller>[0],
 ): Promise<T> => await bindAgentToolGatewayRequest({ forwardAbortSignal: false })<T>(request);
@@ -165,8 +163,6 @@ type SessionsSendDeliveryParams = {
   expectedSessionId?: string;
   /** Communication binds an incarnation without claiming result ownership or forbidding Cron fallback. */
   preparedTargetSessionId?: string;
-  retainAcceptance?: boolean;
-  assertDispatchCurrent?: () => void;
   // Destination policy fences input commit, not an already accepted acknowledgment.
   assertSendCurrent?: () => void;
   sourceOrigin?: DeliveryContext;
@@ -205,7 +201,7 @@ const FALLBACK_STEER_REJECTIONS = new Set<
   "guarded_injection_unsupported",
 ]);
 
-/** Decide steering before preparing custody for a new turn. */
+/** Decide steering before starting a new turn. */
 export async function trySessionsSendActiveRunDelivery(
   params: SessionsSendDeliveryParams,
   ownChild: boolean,
@@ -399,22 +395,14 @@ export async function recordSessionsSendForRequester(
   return accepted("queued");
 }
 
-function resolveSendMutationGuards(
-  params: Pick<SessionsSendDeliveryParams, "assertDispatchCurrent" | "assertSendCurrent">,
-) {
-  if (params.assertSendCurrent && !hasInProcessGatewayToolContext()) {
-    // Standalone operator clients can fence wire submission, not attach a host-only commit callback.
-    return {
-      assertDispatchCurrent: () => {
-        params.assertDispatchCurrent?.();
-        params.assertSendCurrent?.();
-      },
-    };
+function resolveSendMutationGuards(assertSendCurrent: (() => void) | undefined) {
+  if (!assertSendCurrent) {
+    return {};
   }
-  return {
-    assertDispatchCurrent: params.assertDispatchCurrent,
-    ...(params.assertSendCurrent ? { sessionMutationCommitGuard: params.assertSendCurrent } : {}),
-  };
+  // Standalone operator clients can fence wire submission, not attach a host-only commit callback.
+  return hasInProcessGatewayToolContext()
+    ? { sessionMutationCommitGuard: assertSendCurrent }
+    : { assertDispatchCurrent: assertSendCurrent };
 }
 
 export async function startSessionsSendAgentRun(
@@ -441,12 +429,9 @@ export async function startSessionsSendAgentRun(
           threadId: stringifyRouteThreadId(sourceOrigin.threadId),
         }
       : params.sendParams;
-    const accepted = params.retainAcceptance
-      ? createDeferredCore<{ runId: string; admissionPending?: boolean }>()
-      : undefined;
     const assertSendCurrent = fallback?.assertCurrent ?? params.assertSendCurrent;
     assertSendCurrent?.();
-    const responsePromise = (fallback?.callGateway ?? params.callGateway)<{
+    const response = await (fallback?.callGateway ?? params.callGateway)<{
       runId: string;
       admissionPending?: boolean;
     }>({
@@ -469,27 +454,8 @@ export async function startSessionsSendAgentRun(
           }
         : sendParams,
       timeoutMs: 10_000,
-      ...resolveSendMutationGuards({ ...params, assertSendCurrent }),
-      ...(accepted
-        ? {
-            expectFinal: true,
-            onAccepted: (payload: unknown) => {
-              const receipt = asOptionalRecord(payload);
-              if (
-                receipt?.status === "accepted" &&
-                typeof receipt.runId === "string" &&
-                receipt.admissionPending !== true
-              ) {
-                accepted.resolve({ runId: receipt.runId });
-              }
-            },
-          }
-        : {}),
+      ...resolveSendMutationGuards(assertSendCurrent),
     });
-    // The admission receipt survives a later final-response failure; the registry owns the result.
-    const response = await (accepted
-      ? Promise.race([accepted.promise, responsePromise])
-      : responsePromise);
     const responseRunId =
       typeof response?.runId === "string" && response.runId ? response.runId : params.runId;
     if (response?.admissionPending === true) {
@@ -611,7 +577,7 @@ export async function createConfiguredAgentMainSession(params: {
       await params.callGateway({
         method: "sessions.create",
         params: createParams,
-        ...resolveSendMutationGuards({ assertSendCurrent: params.assertCurrent }),
+        ...resolveSendMutationGuards(params.assertCurrent),
         timeoutMs: 10_000,
       });
     }

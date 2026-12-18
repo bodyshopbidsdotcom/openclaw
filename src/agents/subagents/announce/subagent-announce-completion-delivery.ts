@@ -189,11 +189,6 @@ export async function runAnnounceAgentCall(params: {
   }
 }
 
-export {
-  isGatewayAgentRunPending,
-  resolvePrivateCompletionDeliveryResult,
-} from "./subagent-announce-obligation.js";
-
 type DirectCompletionContent = {
   content: string;
   mediaUrls: string[];

@@ -346,7 +346,6 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
     const instance = subagentRuns.getRequesterRunInstance(child);
     const parent = instance && this.options.runs.get(instance.runId);
     const receipt = child.delivery?.requesterDelivery;
-    const requester = subagentRuns.getRequesterCompletion(child);
     const admitted = {
       sessionId: review.sessionId,
       lifecycleRevision: review.lifecycleRevision ?? undefined,
@@ -354,7 +353,6 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
     if (
       !parent ||
       !instance ||
-      (requester && !isSameSubagentRunOwner(this.options.runs.get(requester.runId), parent)) ||
       (parent.execution.startedAt ?? parent.createdAt) >= child.createdAt ||
       (child.completionTarget === "parent" && parent.completionTarget !== "parent") ||
       review.sessionKey !== child.requesterSessionKey ||
@@ -752,7 +750,6 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
                 requesterRunInstance?.runId === next.requesterTurnRunId
                   ? requesterRunInstance
                   : undefined,
-                sameRequesterTask ? subagentRuns.getRequesterCompletion(next) : undefined,
                 sameRequesterTask ? subagentRuns.getProducingRunModel(next) : undefined,
               );
               custodyTransferred = true;

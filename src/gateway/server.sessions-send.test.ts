@@ -3,10 +3,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
-import * as replyDelivery from "../agents/tools/sessions-send-tool.a2a.js";
 import {
   loadSessionEntry,
   patchSessionEntryCore,
@@ -23,7 +22,6 @@ import {
 import { createPluginRuntime } from "../plugins/runtime/index.js";
 import { captureEnv } from "../test-utils/env.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
-import * as inProcessDispatch from "./server-in-process-dispatch.js";
 import { getGatewayLifecycleRuntime } from "./server-lifecycle-runtime-context.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 import { runDirectSessionReplyScenario } from "./server.sessions-send.direct-reply.test-support.js";
@@ -36,7 +34,6 @@ import {
   writeSessionStore,
 } from "./test-helpers.js";
 import { releaseGatewaySessionStoreFixture } from "./test/server-sessions-resources.test-helpers.js";
-import * as toolInvocation from "./tools-invoke-shared.js";
 
 const { createOpenClawTools } = await import("../agents/openclaw-tools.js");
 
@@ -426,13 +423,9 @@ it(
   },
 );
 
-it.each(["native", "owned", "foreign", "unowned", "replaced"] as const)(
-  "delivers one queued own-child completion through the plugin Gateway runtime (%s)",
+it.each(["native", "owned"] as const)(
+  "never runs the requester for a plugin's own-child followup (%s)",
   async (ownership) => {
-    const owned = ownership === "owned";
-    const caller = ownership === "foreign" ? "plugin-b" : "plugin-a";
-    const targetOwner =
-      ownership === "unowned" ? undefined : ownership === "replaced" ? "plugin-b" : "plugin-a";
     const requester = "agent:main:main";
     const child = `agent:main:dashboard:plugin-followup-${ownership}`;
     const config: OpenClawConfig = {
@@ -443,45 +436,17 @@ it.each(["native", "owned", "foreign", "unowned", "replaced"] as const)(
     await writeMainSession("plugin-requester");
     await prepareGatewayReplyRuntimeForTest({ force: true });
     const runtime = createPluginRuntime();
-    const asPlugin = <T>(pluginId: string, run: () => Promise<T>) =>
+    const asPlugin = <T>(run: () => Promise<T>) =>
       withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
-        withPluginRuntimePluginScope({ pluginId, pluginOrigin: "bundled" }, run),
+        withPluginRuntimePluginScope({ pluginId: "plugin-a", pluginOrigin: "bundled" }, run),
       );
-    const create = (pluginId: string) =>
-      asPlugin(pluginId, () =>
-        runtime.gateway.request(
-          "sessions.create",
-          {
-            key: child,
-            displayName: "Plugin ownership fixture",
-          },
-          { scopes: ["operator.admin"] },
-        ),
-      );
-    if (ownership === "unowned") {
-      const { callGateway } = await import("./call.js");
-      await callGateway({
-        method: "sessions.create",
-        params: { key: child, displayName: "Unowned fixture" },
-      });
-    } else {
-      await create("plugin-a");
-      const original = expectDefined(loadSession(child), "plugin-created child");
-      expect(original.pluginOwnerId).toBe("plugin-a");
-      const originalSessionId = original.sessionId;
-      if (ownership === "replaced") {
-        await asPlugin("plugin-a", () =>
-          runtime.gateway.request(
-            "sessions.delete",
-            { key: child },
-            { scopes: ["operator.admin"] },
-          ),
-        );
-        await create("plugin-b");
-        expect(loadSession(child)?.sessionId).not.toBe(originalSessionId);
-      }
-    }
-    // Seed only lineage; sessions.create above owns the plugin marker under test.
+    await asPlugin(() =>
+      runtime.gateway.request(
+        "sessions.create",
+        { key: child, displayName: "Plugin ownership fixture" },
+        { scopes: ["operator.admin"] },
+      ),
+    );
     await patchSessionEntryCore(
       { agentId: "main", sessionKey: child, storePath: testState.sessionStorePath },
       () => ({
@@ -490,123 +455,40 @@ it.each(["native", "owned", "foreign", "unowned", "replaced"] as const)(
         spawnDepth: 1,
       }),
     );
-    const target = expectDefined(loadSession(child), "current child incarnation");
-    expect(target.pluginOwnerId).toBe(targetOwner);
-    mockLifecycleReply(target.sessionId, "finished", true);
-    const notices: string[] = [];
-    // Only the final notice transport is synthetic; real admission owns and settles the child.
-    const nativeNotice = vi
-      .spyOn(replyDelivery, "runSessionsSendA2AFlow")
-      .mockImplementation(async (reply) => {
-        expect(reply.reply).toMatchObject({
-          status: "ok",
-          terminalReply: { disposition: "visible" },
-        });
-        expect(reply.requesterSessionKey).toBe(requester);
-        notices.push("native:finished");
-      });
-    // Copy transport parameters without replacing any admission or ownership code.
-    const dispatch = inProcessDispatch.dispatchGatewayRequestInProcessRaw;
-    const clonedTransport = vi
-      .spyOn(inProcessDispatch, "dispatchGatewayRequestInProcessRaw")
-      .mockImplementation((method, params, options) =>
-        dispatch(method, structuredClone(params), options),
+    const target = expectDefined(loadSession(child), "plugin-owned child");
+    expect(target.pluginOwnerId).toBe("plugin-a");
+    const spy = mockLifecycleReply(target.sessionId, "finished", true);
+    await asPlugin(async () => {
+      const sent = await runtime.gateway.request<{
+        ok: boolean;
+        output: { details: { runId: string; targetDisposition: string; delivery: unknown } };
+      }>(
+        "tools.invoke",
+        {
+          name: "sessions_send",
+          sessionKey: requester,
+          args: { sessionKey: child, message: "finish this", timeoutSeconds: 0, mode: "followup" },
+        },
+        {
+          scopes: ["operator.admin"],
+          ...(ownership === "owned" ? { completionOwner: "caller" as const } : {}),
+        },
       );
-    const invoke = toolInvocation.invokeGatewayTool;
-    let nestedCompleted = false;
-    const nestedInvocation = vi
-      .spyOn(toolInvocation, "invokeGatewayTool")
-      .mockImplementation(async (options) => {
-        if (owned && !nestedCompleted) {
-          nestedCompleted = true;
-          const nested = await asPlugin(caller, () =>
-            runtime.gateway.request<{
-              output: { details: { runId: string; delivery: { status: string } } };
-            }>(
-              "tools.invoke",
-              {
-                ...options.input,
-                args: {
-                  sessionKey: child,
-                  message: "nested unclaimed send",
-                  timeoutSeconds: 0,
-                  mode: "followup",
-                },
-              },
-              { scopes: ["operator.admin"] },
-            ),
-          );
-          expect(nested.output.details.delivery.status).toBe("pending");
-          await asPlugin(caller, () =>
-            runtime.gateway.request(
-              "agent.wait",
-              { runId: nested.output.details.runId, timeoutMs: 10_000 },
-              { scopes: ["operator.admin"] },
-            ),
-          );
-          await vi.waitFor(() => expect(notices).toEqual(["native:finished"]));
-          notices.length = 0;
-        }
-        return invoke(options);
+      expect(sent.ok, JSON.stringify(sent)).toBe(true);
+      expect(sent.output.details).toMatchObject({
+        targetDisposition: "queued",
+        delivery: { status: "skipped" },
       });
-    try {
-      await asPlugin(caller, async () => {
-        const sent = await runtime.gateway.request<{
-          ok: boolean;
-          output: {
-            details: {
-              runId: string;
-              status: string;
-              targetDisposition: string;
-              delivery: { status: string };
-            };
-          };
-        }>(
-          "tools.invoke",
-          {
-            name: "sessions_send",
-            sessionKey: requester,
-            args: {
-              sessionKey: child,
-              message: "finish this",
-              timeoutSeconds: 0,
-              mode: "followup",
-            },
-          },
-          {
-            scopes: ["operator.admin"],
-            ...(ownership !== "native" ? { completionOwner: "caller" as const } : {}),
-          },
-        );
-        expect(sent.ok, JSON.stringify(sent)).toBe(true);
-        expect(sent.output.details).toMatchObject({
-          status: "accepted",
-          targetDisposition: "queued",
-        });
-        const terminal = await runtime.gateway.request(
+      await expect(
+        runtime.gateway.request(
           "agent.wait",
-          {
-            runId: sent.output.details.runId,
-            timeoutMs: 10_000,
-          },
+          { runId: sent.output.details.runId, timeoutMs: 10_000 },
           { scopes: ["operator.admin"] },
-        );
-        expect(terminal).toMatchObject({ status: "ok" });
-        if (owned) {
-          notices.push("plugin:finished");
-        }
-        await waitForGatewayActiveWork(SESSION_SEND_E2E_TIMEOUT_MS);
-        expect({ notices, delivery: sent.output.details.delivery.status }).toEqual({
-          notices: [owned ? "plugin:finished" : "native:finished"],
-          delivery: owned ? "skipped" : "pending",
-        });
-      });
-      expect(loadSession(child)?.pluginOwnerId).toBe(targetOwner);
-    } finally {
-      nativeNotice.mockRestore();
-      nestedInvocation.mockRestore();
-      clonedTransport.mockRestore();
-    }
+        ),
+      ).resolves.toMatchObject({ status: "ok" });
+    });
+    await waitForGatewayActiveWork(SESSION_SEND_E2E_TIMEOUT_MS);
+    expect(spy.mock.calls.map(([opts]) => opts.sessionKey)).toEqual([child]);
   },
   SESSION_SEND_DM_ROUTING_E2E_TIMEOUT_MS,
 );

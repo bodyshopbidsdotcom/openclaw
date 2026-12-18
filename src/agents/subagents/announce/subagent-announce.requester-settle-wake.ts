@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { withGoalContinuationSettlement } from "../../../auto-reply/reply/goal-continuation-return.js";
 import { getRuntimeConfig } from "../../../config/config.js";
-import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
 import { getSharedGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { markNetworkChildResult } from "../../../sessions/session-controller.child-result.js";
 import {
@@ -422,10 +421,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
         try {
           followup.assertCurrent();
           return true;
-        } catch (error) {
-          if (isOperatorAuthorityUnavailable(error)) {
-            throw error;
-          }
+        } catch {
           return false;
         }
       }

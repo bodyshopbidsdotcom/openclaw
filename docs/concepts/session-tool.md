@@ -417,7 +417,7 @@ work retain their delivery and completion obligations. Use Stop to cancel runnin
 
 Supply the message body in the required `message` argument. Hidden aliases such as `SendMessage`, `content`, and `text` are not accepted.
 
-`sessions_send` runs another session on the same Gateway and optionally waits for the response. Its `sessionKey`, `label`, or `agentId` selects local model context, not an external destination. A peer's reply comes back only inline, inside the reply wait. OpenClaw never copies it into the sender later; read a late reply with `sessions_history`. Continue the conversation with another `sessions_send`. To post to a channel, use `message` with an explicit channel and target.
+`sessions_send` runs another session on the same Gateway and optionally waits for the response. Its `sessionKey`, `label`, or `agentId` selects local model context, not an external destination. A reply comes back only inline, inside the reply wait, for every target including your own child. OpenClaw never delivers it into the sender later and nothing wakes the sender; read a late reply with `sessions_history`, or ask the target to `sessions_send` its result to you. Continue the conversation with another `sessions_send`. To post to a channel, use `message` with an explicit channel and target.
 
 `description` is an optional sender-written preview for any message length.
 Write the description as one short paragraph of at most 280 characters; line breaks
@@ -517,20 +517,6 @@ only the exact unconsumed pending input can be re-admitted.
 A new turn for your native child starts only after Gateway admission
 and input preparation. If admission rejects the turn, the send returns an error
 
-For native-child followups with in-process one-way result delivery, yielding to
-accepted children keeps the same logical result obligation. Its exact admitted continuation returns
-one final result; an empty yielded predecessor is not a completed `no_reply`.
-A positive wait can transfer to asynchronous delivery without a second consumer.
-This custody is process-local: it does not restore caller authority after a
-Gateway restart, and it closes when that authority or either conversation changes.
-An owner-started follow-up also retains the original channel owner identity for
-its one-way result turn in the same requester conversation. Successful results
-and child failures can therefore continue already authorized work with owner-only
-plugin tools. This does not make the child an owner or treat its text as a user
-instruction. A new user turn, revoked ownership, changed conversation, or Gateway
-restart invalidates the retained authority.
-The original paused child task remains separate from an explicit followup.
-
 Retries with the same input ID reconcile retained Gateway admission and reply
 receipts before admitting another execution.
 
@@ -552,14 +538,13 @@ admission for every send. The sending tool declares
 an upper deadline of its start time plus the admission ceiling plus the reply wait
 to the turn watchdog. An admission timeout can follow accepted input; inspect the
 target before retrying.
-When that wait expires, a send to your own child keeps observing the accepted run
-until it finishes and returns its result once. A send to a peer session does not: its
-late reply stays in the peer's transcript.
-On a Gateway, an eligible same-session follow-up retains its own accepted result;
-the guest does not need global `operator.write` permission to observe completion.
-An actual failed or cancelled run remains a failure, and any returned failure notice
-uses the same retained completion path. Current requester and session authority
-still govern the result.
+When that wait expires, the send returns `status: "accepted"` and the late reply
+stays in the target's transcript, including for your own child. Nothing observes the
+run afterward or reports its result back.
+A fire-and-forget self-send observes its own run with `agent.wait`. A caller that
+cannot wait for runs (for example a session-scoped guest role without
+`operator.write`) gets no source-channel post; the answer stays in the session.
+A failed or cancelled self-send posts no failure notice.
 The low-level Gateway `sessions.send` RPC has a different contract: its JSON
 `timeoutMs` limits **receiver execution**, just like `chat.send`. Omit that field
 to keep the receiver's configured budget; bound the CLI wait separately with
@@ -568,8 +553,10 @@ to keep the receiver's configured budget; bound the CLI wait separately with
 An accepted result keeps target admission separate from reply delivery.
 `targetDisposition` is `queued` for a new turn or `steered` for input accepted by an active turn;
 `delivery.status` describes only the later reply delivery as `pending` or `skipped`.
-Only a send to your own child, or a self-send, can be `pending`. An inline reply has
-`delivery.status: "skipped"` and starts no additional requester turn.
+Only a fire-and-forget self-send can be `pending`: its own answer is routed to the
+conversation that asked. Every send to another session, including your own child,
+reports `skipped`. An inline reply has `delivery.status: "skipped"` and starts no
+additional requester turn.
 Neither field is a target-completion receipt.
 If the target accepts the message but the caller's role cannot observe the target's run
 (for example a session-scoped role without `operator.write`), the result is still
@@ -627,33 +614,27 @@ Use the session tool when sender attribution matters. Subagent shells cannot
 use the operator CLI for `sessions.send`, `sessions.steer`, or `chat.send`;
 they should return their result through normal completion.
 
-Peers and Control UI requesters receive the settled reply once. The requester response is not fed back into the target, and no target announcement turn is generated. Delivery to the target's own channel does not suppress a distinct requester's reply.
+A waiting caller receives the settled reply once, inline. The requester response is not fed back into the target, and no target announcement turn is generated.
 
-Nonblocking sends retain the requester's reply authority before returning. Finishing
-the requester turn does not cancel the accepted reply; access revocation or Gateway
+A nonblocking self-send retains the requester's reply authority before returning. Finishing
+the requester turn does not cancel that reply; access revocation or Gateway
 replacement still stops it.
 
-A child report also goes to its recipient once, without an automatic acknowledgment turn in the child. An explicitly waiting caller can still receive the recipient's reply inline. For a new child turn, the child's reply returns inline or is delivered once after the wait expires, with subagent completion provenance and custody preserved.
+A child report also goes to its recipient once, without an automatic acknowledgment turn in the child. A send to your own child follows the same reply rule as any other target: its reply returns inline within the wait, and a later reply stays in the child's session. Use `sessions_spawn` when the result must be delivered back on completion.
 
-Isolated scheduled jobs can wait for an inline reply, but receive no detached reply turns or failure notifications. A send from such a job does not generate a target announcement either; separately registered task completion retains its own delivery owner.
+Isolated scheduled jobs can wait for an inline reply. A send from such a job does not generate a target announcement; separately registered task completion retains its own delivery owner.
 
 Sends to an isolated job's `cron:<jobId>` session address only its latest run; see [What 'fresh session' means for isolated jobs](/automation/cron-jobs/payloads#what-fresh-session-means-for-isolated-jobs).
 
-These reply deliveries apply to newly started turns. Messages accepted by an active turn skip separate reply delivery and leave completion with that turn’s owner. A message that joins an active run returns once that run accepts it and leaves completion with that run's existing owner. It uses the existing `sessions_send` access checks. The message carries no authority of its own: the active run reads it as labelled data under that run's owner and permissions. If the access check fails, or the target has no active run, the message starts a separately admitted turn under the sender's own authority, as a zero-wait `mode: "followup"` would, and reports `targetDisposition: "queued"`. A missing target session is created first. For the built-in runtime, a busy tool or model response can delay transcript persistence until the next steering boundary; the send's reply-wait deadline does not withdraw admitted guidance. Acknowledgment confirms that the run accepted the message, not model consumption. The sender is checked only until acceptance; after that the message belongs to the receiving run, even if the sender's turn ends first. Existing explicit cancellation, run-lifecycle, and authorization rules still apply. `mode: "notify"` queues context without starting a turn. The target's next turn adopts queued notifications and other passive notices, such as background exec completions, whether a channel message or a later `sessions_send` starts it. When the target already holds 20 such notices, notify returns an error saying its event queue is full; retry after a channel message or `sessions_send` turn of the target has adopted them. Registered task completion and paused-task resume keep their existing completion owner and do not add a second reply delivery.
+A message accepted by an active turn leaves completion with that turn’s owner. A message that joins an active run returns once that run accepts it and leaves completion with that run's existing owner. It uses the existing `sessions_send` access checks. The message carries no authority of its own: the active run reads it as labelled data under that run's owner and permissions. If the access check fails, or the target has no active run, the message starts a separately admitted turn under the sender's own authority, as a zero-wait `mode: "followup"` would, and reports `targetDisposition: "queued"`. A missing target session is created first. For the built-in runtime, a busy tool or model response can delay transcript persistence until the next steering boundary; the send's reply-wait deadline does not withdraw admitted guidance. Acknowledgment confirms that the run accepted the message, not model consumption. The sender is checked only until acceptance; after that the message belongs to the receiving run, even if the sender's turn ends first. Existing explicit cancellation, run-lifecycle, and authorization rules still apply. `mode: "notify"` queues context without starting a turn. The target's next turn adopts queued notifications and other passive notices, such as background exec completions, whether a channel message or a later `sessions_send` starts it. When the target already holds 20 such notices, notify returns an error saying its event queue is full; retry after a channel message or `sessions_send` turn of the target has adopted them. Registered task completion and paused-task resume keep their existing completion owner and do not add a second reply delivery.
 
 An operator with `operator.sessions.write` can use `mode: "steer"` or `mode: "notify"` for an authorized session they created, including an owned child. Shared visibility and membership do not grant this creator-bound access. Both modes retain the requester's current authority and target-session checks before queueing. Notifications remain in memory and do not start a run.
 
 Child coordination stays in agent context and raw transcripts. The receiving chat hides child reports and automatic coordination replies, while normal task-completion summaries and direct human answers remain visible. Historical messages without source provenance cannot be classified as child traffic.
 
-Every nonblocking send that starts a new turn for your existing native child gives the current
-requester turn a completion claim before the tool returns.
-Call `sessions_yield` after acceptance to wait for that completion, including
-when the follow-up is queued behind the child's active run. The normal child
-settlement path delivers the result once. Sends without a requester turn keep
-the ordinary reply-delivery behavior.
-If steering was admitted but its completion can no longer be claimed, the tool
-returns an error with `sentBeforeError: true`. Inspect the target before retrying;
-the guidance was already admitted.
+A send never gives the requester turn a completion to await with `sessions_yield`,
+including a send that starts a new turn for your own child. Only
+`sessions_spawn` completions and paused-task resume deliver a result back.
 
 ## Status and orchestration helpers
 

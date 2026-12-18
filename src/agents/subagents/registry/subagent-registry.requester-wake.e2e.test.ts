@@ -800,6 +800,7 @@ describe("requester settle wake product flow", () => {
       runId,
       targetSessionKey: scope.sessionKey,
       custody: { signal, assertCurrent: () => signal.throwIfAborted(), release },
+      getSourceReplyDeliveryMode: () => "automatic",
     });
     completion.markAccepted(runId);
     const delivery = completion.take().then((reply) => {

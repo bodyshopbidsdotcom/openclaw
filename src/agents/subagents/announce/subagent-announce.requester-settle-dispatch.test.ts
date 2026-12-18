@@ -13,7 +13,6 @@ import { resolveSessionRuntimeCwd } from "../../../gateway/server-methods/agent-
 import { captureOperatorToolGatewayContinuationContext } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import { consumeSubagentCompletionToolHandoff } from "../../../gateway/subagent-completion-tool-handoff.js";
 import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
-import { GatewayOperatorAccessUnavailableError } from "../../../infra/operator-authority-error.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
@@ -34,7 +33,6 @@ import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
 import { resolveHarnessWorkspace } from "../../workspace-sandbox.js";
-import { SessionFollowupCompletion } from "../completion/session-followup-completion.js";
 import { SubagentCompletionSourceChangedError } from "../completion/subagent-completion-admission.store.js";
 import { consumeSubagentPauseNotice } from "../registry/subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "../registry/subagent-lifecycle-events.js";
@@ -316,48 +314,6 @@ describe("requester settle dispatch deadline", () => {
     expect(child.requesterSettleWake).toBeUndefined();
     await expect(run()).resolves.toBe(false);
     expect(startTurn).toHaveBeenCalledOnce();
-  });
-
-  it("keeps a followup completion owed while its policy is unavailable", async () => {
-    const context = createContext();
-    const { child, completeBatch, params } = dispatchFixture();
-    let unavailable = false;
-    const owner = SessionFollowupCompletion.bind({
-      runId: "followup-before-yield",
-      requesterSessionKey: "agent:main:original-requester",
-      requesterSessionId: "original-requester",
-      requesterAgentId: "main",
-      targetAgentId: "main",
-      targetSessionKey: REQUESTER_KEY,
-      custody: {
-        signal: new AbortController().signal,
-        release() {},
-        assertCurrent() {
-          if (unavailable) {
-            throw new GatewayOperatorAccessUnavailableError();
-          }
-        },
-        run: (run) => run(),
-        runWithRequester: (run) => run(),
-      },
-    });
-    onTestFinished(() => owner.close());
-    child.requesterSettleWake!.rearmGeneration = 1;
-    owner.promoteYield("followup-before-yield", [child], 1);
-    owner.finishExecution("followup-before-yield");
-    const run = () => withGateway(context, () => maybeWakeRequesterAfterAllChildrenSettled(params));
-    deliver.mockImplementationOnce(async () => {
-      unavailable = true;
-      return { delivered: false, path: "none" };
-    });
-    await expect(run()).rejects.toThrow(GatewayOperatorAccessUnavailableError);
-    expect(completeBatch).not.toHaveBeenCalled();
-    expect(startTurn).not.toHaveBeenCalled();
-    expect(child.requesterSettleWake).toBeDefined();
-    unavailable = false;
-    deliver.mockResolvedValue({ delivered: true, path: "direct" });
-    await expect(run()).resolves.toBe(true);
-    expect(completeBatch).toHaveBeenCalledOnce();
   });
 
   it("does not reserve a foreground-blocking source for a wholly superseded yielded cohort", async () => {

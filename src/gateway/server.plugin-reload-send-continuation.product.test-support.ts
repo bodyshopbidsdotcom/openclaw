@@ -17,7 +17,6 @@ import { DEFAULT_VITEST_TEST_TIMEOUT_MS } from "../../test/vitest/vitest.timeout
 import * as announceController from "../agents/subagents/announce/subagent-announce-controller-source.js";
 import { SourceOwnerChangedError } from "../agents/subagents/announce/subagent-announce-delivery-retry.js";
 import * as announceRuntime from "../agents/subagents/announce/subagent-announce.runtime.js";
-import { SessionFollowupCompletion } from "../agents/subagents/completion/session-followup-completion.js";
 import {
   getCurrentSubagentRunOwner,
   subagentRuns,
@@ -136,7 +135,6 @@ it.for(RELOAD_SEND_CONTINUATION_SCENARIOS)(
       },
     );
     const pauseRetirements: Array<Record<string, unknown>> = [];
-    const completionOwners = vi.spyOn(SessionFollowupCompletion, "bind");
     const state = await createOpenClawTestState(
       kernelGatewayTestStateOptions("plugin-reload-send-continuation"),
     );
@@ -473,7 +471,13 @@ it.for(RELOAD_SEND_CONTINUATION_SCENARIOS)(
                     error: outcome.error,
                   }),
               ).toBe(false);
-              return Promise.all([completed.promise, childAnnouncement.promise]);
+              // A followup's result stays in the child; only a resumed spawn completes to the root.
+              return Promise.all([
+                completed.promise,
+                mode === "followup"
+                  ? waitForTestChatRun(gateway!.client, result.runId as string, signal)
+                  : childAnnouncement.promise,
+              ]);
             }),
             failure.promise,
           ]),
@@ -591,15 +595,6 @@ it.for(RELOAD_SEND_CONTINUATION_SCENARIOS)(
         });
         expect.soft(target?.pauseReason).toBeUndefined();
       } else {
-        const owners = completionOwners.mock.results.flatMap((binding) =>
-          binding.type === "return" && binding.value.accepted ? [binding.value] : [],
-        );
-        expect(owners).toHaveLength(1);
-        expect(owners[0]?.request).toMatchObject({
-          runId: result.runId,
-          requesterSessionKey: sessionKey,
-          targetSessionKey: child.sessionKey,
-        });
         expect(await waitForTestChatRun(gateway.client, result.runId, signal)).toMatchObject({
           status: "ok",
         });
@@ -637,6 +632,10 @@ it.for(RELOAD_SEND_CONTINUATION_SCENARIOS)(
           JSON.stringify(event.message.content).includes(WAKE),
       );
       expect(durableWakes).toHaveLength(1);
+      if (mode === "followup") {
+        // sessions_send never reports the target's reply back into the sender.
+        expect(JSON.stringify(rootTranscript)).not.toContain(DONE);
+      }
       expect.soft(wakes).toHaveLength(1);
       expect.soft(wakes[0] ?? "").toContain(result.runId as string);
       expect.soft(referenceCountsAtEffect).toEqual(failReload ? [] : [0]);

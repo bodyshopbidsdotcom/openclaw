@@ -216,18 +216,13 @@ export function bindFollowupCompletion(execution: ReturnType<typeof createExecut
   const custody = new AbortController();
   const owner = SessionFollowupCompletion.bind({
     runId: params.runId,
-    requesterSessionKey: "agent:main:requester",
-    requesterSessionId: "requester-session",
-    requesterAgentId: "main",
-    targetAgentId: "main",
     targetSessionKey: sessionKey,
     custody: {
       signal: custody.signal,
       assertCurrent: () => custody.signal.throwIfAborted(),
-      run: (work) => work(),
-      runWithRequester: (work) => work(),
       release: () => custody.abort(),
     },
+    getSourceReplyDeliveryMode: () => "automatic",
   });
   owner.markAccepted(params.runId);
   params.prepared.followupCompletion = owner;

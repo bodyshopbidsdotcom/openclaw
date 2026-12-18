@@ -127,7 +127,6 @@ it("admits a subagent settle turn on its spawning run's model when none is confi
       runWithRequester: run,
     },
     undefined,
-    undefined,
     { provider: "openai", model: "gpt-6.2-sol" },
   );
   const emitAcceptance = vi.fn();

@@ -332,11 +332,11 @@ export function acceptsAnnounceDeliveryResult(
   return !facts.delivered && (delivery.delivered || !facts.handedOff);
 }
 
-export function isGatewayAgentRunPending(response: unknown): boolean {
+function isGatewayAgentRunPending(response: unknown): boolean {
   return isNonTerminalAgentRunStatus(asOptionalObjectRecord(response)?.status);
 }
 
-export function resolvePrivateCompletionDeliveryResult(
+function resolvePrivateCompletionDeliveryResult(
   response: Record<string, unknown> | undefined,
   origin?: DeliveryContext,
 ): SubagentAnnounceDeliveryResult {

@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import { allowsProcessHomeSessionScan } from "../config/paths.js";
@@ -161,14 +160,6 @@ export async function dispatchTrustedPluginGatewayMethod<T>(
   return await dispatchGatewayMethodInProcess<T>(method, requestParams, {
     forceSyntheticClient: true,
     pluginRuntimeOwnerId: pluginId,
-    sessionSendCompletionOwner:
-      options?.completionOwner === "caller"
-        ? {
-            pluginId,
-            requesterSessionKey: params.sessionKey,
-            childSessionKey: asOptionalRecord(params.args)?.sessionKey,
-          }
-        : undefined,
     ...(method === "plugin.approval.request" && syntheticScopes?.includes(APPROVALS_SCOPE)
       ? { allowHostPluginApprovalRequest: true }
       : {}),

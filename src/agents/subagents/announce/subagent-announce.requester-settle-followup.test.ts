@@ -49,18 +49,13 @@ it("continues a followup only with the partition that leaves no cohort member wo
   });
   const owner = SessionFollowupCompletion.bind({
     runId: "followup-before-yield",
-    requesterSessionKey: "agent:main:original-requester",
-    requesterSessionId: "original-requester",
-    requesterAgentId: "main",
-    targetAgentId: "main",
     targetSessionKey: REQUESTER_KEY,
     custody: {
       signal: new AbortController().signal,
       release() {},
       assertCurrent() {},
-      run: (run) => run(),
-      runWithRequester: (run) => run(),
     },
+    getSourceReplyDeliveryMode: () => "automatic",
   });
   onTestFinished(() => owner.close());
   owner.promoteYield("followup-before-yield", [running, done], 1);

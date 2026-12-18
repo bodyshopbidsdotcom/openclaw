@@ -2,10 +2,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as acpMetadata from "../../acp/runtime/session-meta-readonly.js";
 import {
   SessionFollowupCompletion,
-  withFollowupRequest,
   withFollowupSuccessor,
 } from "../../agents/subagents/completion/session-followup-completion.js";
-import type { FollowupRequest } from "../../agents/subagents/completion/session-followup-completion.types.js";
 import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
 import { bindInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import { prepareGatewaySubagentRun } from "./agent-run-subagent.js";
@@ -67,24 +65,6 @@ function prepare(overrides: Partial<Parameters<typeof prepareGatewaySubagentRun>
     context: { logGateway: { warn: vi.fn() } },
     ...overrides,
   });
-}
-
-function followupRequest(): FollowupRequest {
-  return {
-    runId,
-    requesterSessionKey: "agent:main:main",
-    requesterSessionId: "requester-session",
-    requesterAgentId: "main",
-    targetSessionKey: childSessionKey,
-    targetAgentId: "main",
-    custody: {
-      signal: new AbortController().signal,
-      assertCurrent: () => {},
-      release: vi.fn(),
-      run: (work) => work(),
-      runWithRequester: (work) => work(),
-    },
-  };
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -170,38 +150,13 @@ it("does not let inter-session delivery reactivate a completed child", async () 
   expect(readMetadata).not.toHaveBeenCalled();
 });
 
-it.each([true, false])(
-  "binds result custody only to its original requester (matching: %s)",
-  async (matching) => {
-    const request = followupRequest();
-    try {
-      const preparation = withFollowupRequest(request, () =>
-        prepare({
-          inputProvenance: {
-            kind: "inter_session",
-            sourceTool: "sessions_send",
-            sourceSessionKey: matching ? request.requesterSessionKey : "agent:main:other",
-          },
-        }),
-      );
-      if (matching) {
-        const prepared = await preparation;
-        expect(prepared).toEqual({ ...native, followupCompletion: request.completion });
-        expect(request.completion?.ownsExecution(runId)).toBe(true);
-        expect(request.completion).toMatchObject({ accepted: false });
-      } else {
-        await expect(preparation).rejects.toThrow("requester does not match");
-        expect(request.completion).toBeUndefined();
-      }
-      expectUnused(mocks.registerSubagentRun, mocks.prepareParentSubagentResume);
-    } finally {
-      request.completion?.close();
-    }
-  },
-);
-
 it("prepares a follow-up successor without adopting its paused predecessor", async () => {
-  const owner = SessionFollowupCompletion.bind(followupRequest());
+  const owner = SessionFollowupCompletion.bind({
+    runId,
+    targetSessionKey: childSessionKey,
+    custody: { signal: new AbortController().signal, assertCurrent: () => {}, release: vi.fn() },
+    getSourceReplyDeliveryMode: () => "automatic",
+  });
   owner.markAccepted(runId);
   const child: SubagentRunRecord = {
     runId: "nested-child",

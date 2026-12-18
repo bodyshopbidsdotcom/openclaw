@@ -8,7 +8,6 @@ export type SubagentCompletionCustody = {
   authority: NonNullable<Awaited<ReturnType<typeof captureOperatorToolGatewayContinuationContext>>>;
   entry: SubagentRunRecord;
   requesterRunInstance?: OperationalRunInstanceRef;
-  requesterCompletion?: Readonly<{ runId: string; ended?: true }>;
   /** The spawning run's model; the completion turn uses it in place of the agent default. */
   producingRunModel?: ModelRef;
   stop: () => void;

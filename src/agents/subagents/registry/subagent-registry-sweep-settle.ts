@@ -8,7 +8,6 @@ import {
   resolvePhysicalSessionStorePath,
   resolveSessionStorePathForScope,
 } from "../../../config/sessions/session-store-path.js";
-import { isTerminalSessionStatus } from "../../../config/sessions/types.js";
 import { persistGatewaySessionLifecycleEvent } from "../../../gateway/session-lifecycle-state.js";
 import { isAgentEventLifecycleGenerationCurrent } from "../../../infra/agent-events.js";
 import { retryAsync } from "../../../infra/retry.js";
@@ -62,20 +61,12 @@ export async function settleUnreachableYieldedSubagentRun(params: {
   const processStartedAt = params.processStartedAt ?? performance.timeOrigin;
   let requesterEnded = false;
   if (isYieldedSubagentRun(entry) && entry.waitForMessage) {
-    // An unclaimed wait belongs to the session across turns. Only a real
-    // continuation claim makes the requester's committed turn end close it.
+    // A wait belongs to the requester session across turns; only its removal closes it.
     const requester = await loadSessionEntryByKey(
       entry.requesterSessionKey,
       entry.requesterAgentId,
     );
-    const requesterCompletion = subagentRuns.getRequesterCompletion(entry);
-    requesterEnded =
-      requesterCompletion?.ended === true ||
-      !requester ||
-      requester.archivedAt !== undefined ||
-      (requesterCompletion !== undefined &&
-        isTerminalSessionStatus(requester.status) &&
-        requester.lastRunId === requesterCompletion.runId);
+    requesterEnded = !requester || requester.archivedAt !== undefined;
   }
   const retired = subagentRuns.isCompletionAuthorityRetired(entry);
   if (requesterEnded && !retired && isYieldedSubagentRun(entry) && entry.waitForMessage) {

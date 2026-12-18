@@ -95,7 +95,7 @@ export async function resumeSessionsSendTask(params: {
       targetAgentId: params.targetAgentId,
       targetSessionKey: params.sessionKey,
     });
-    // No agent.wait or A2A flow may compete with task completion.
+    // No agent.wait may compete with task completion.
     return {
       result: jsonResult({
         status: "accepted",

@@ -131,7 +131,7 @@ async function sendSubagentAnnounceDirectlyBound(
     const retainedReplyMode = readFollowupSuccessor(
       params.directIdempotencyKey,
       canonicalRequesterSessionKey,
-    )?.owner.request.getSourceReplyDeliveryMode?.();
+    )?.owner.request.getSourceReplyDeliveryMode();
     const deliveryTarget =
       !parentOnly && !retainedReplyMode && !params.requesterIsSubagent
         ? resolveExternalBestEffortDeliveryTarget(effectiveDirectOrigin ?? {})

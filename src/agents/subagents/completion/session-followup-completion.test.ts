@@ -19,24 +19,13 @@ beforeEach(() => {
   release.mockClear();
   owner = SessionFollowupCompletion.bind({
     runId: "first",
-    requesterSessionKey: "A",
-    requesterSessionId: "A-session",
-    requesterAgentId: "main",
-    targetAgentId: "main",
     targetSessionKey: "B",
     custody: {
       signal: controller.signal,
       release,
       assertCurrent: () => controller.signal.throwIfAborted(),
-      run: (run) => {
-        controller.signal.throwIfAborted();
-        return run();
-      },
-      runWithRequester: (run) => {
-        controller.signal.throwIfAborted();
-        return run();
-      },
     },
+    getSourceReplyDeliveryMode: () => "automatic",
   });
   owner.markAccepted("first");
 });
@@ -80,7 +69,6 @@ const final = {
   status: "ok",
   endedAt: 4,
   terminalReply: { disposition: "visible", text: "B_DONE" },
-  replyText: "B_DONE",
 } as const;
 
 it.each(["replacement", "cleared wake", "cleared adopted wake"] as const)(
@@ -129,18 +117,12 @@ it("publishes to exactly one consumer after the caller joins physical execution 
   }
 });
 
-it.each(["uncommitted yield", "inline timeout"] as const)(
+it.each(["uncommitted yield", "two committed yields"] as const)(
   "settles only the admitted successor across committed yields: %s",
   async (mode) => {
-    if (mode === "inline timeout") {
-      vi.useFakeTimers();
-      const inline = owner.take(10);
-      await vi.advanceTimersByTimeAsync(10);
-      await expect(inline).resolves.toBeUndefined();
-    }
-    const asynchronous = mode === "inline timeout" ? owner.take() : undefined;
+    const asynchronous = mode === "two committed yields" ? owner.take() : undefined;
     const chain = ["first", "second", "third"];
-    const yields = mode === "inline timeout" ? 2 : 1;
+    const yields = mode === "two committed yields" ? 2 : 1;
     for (let index = 0; index < yields; index++) {
       const runId = chain[index]!;
       const nextRunId = chain[index + 1]!;

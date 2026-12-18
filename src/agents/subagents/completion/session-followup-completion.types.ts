@@ -5,7 +5,6 @@ import type { AgentWaitResult } from "../../run-wait.types.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 
 export type FollowupReply = AgentWaitResult & {
-  replyText?: string;
   preparedReply?: {
     chat: ChatRef;
     sessionId: string;
@@ -13,34 +12,15 @@ export type FollowupReply = AgentWaitResult & {
     payloads: ReplyPayload[];
   };
 };
-type FollowupCustody = {
-  assertCurrent(): void;
-  signal: AbortSignal;
-  release(): void;
-};
-type RequesterCustody = FollowupCustody & {
-  run<T>(work: () => T): T;
-  runWithRequester<T>(work: () => Promise<T>): Promise<T>;
-};
-export type FollowupRequesterAuthority = {
-  bind(params: { entry: SubagentRunRecord; runs: ReadonlyMap<string, SubagentRunRecord> }): void;
-  release(): void;
-  run<T>(runId: string, run: () => Promise<T>): Promise<T>;
-};
-export type FollowupRequest = {
+export type FollowupCompletionRequest = {
   runId: string;
-  requesterSessionKey: string;
-  requesterSessionId: string;
-  requesterAgentId: string;
   targetSessionKey: string;
-  targetAgentId: string;
-  custody: RequesterCustody;
-  requesterAuthority?: FollowupRequesterAuthority | undefined;
-  completion?: FollowupCompletionOwner<FollowupRequest>;
-};
-export type FollowupCompletionRequest = Pick<FollowupRequest, "runId" | "targetSessionKey"> & {
-  custody: FollowupCustody & Partial<Pick<RequesterCustody, "run">>;
-  getSourceReplyDeliveryMode?: () => SourceReplyDeliveryMode;
+  custody: {
+    assertCurrent(): void;
+    signal: AbortSignal;
+    release(): void;
+  };
+  getSourceReplyDeliveryMode: () => SourceReplyDeliveryMode;
 };
 export type FollowupCohort = { entries: readonly SubagentRunRecord[]; generation: number };
 export type FollowupSuccessor = {
@@ -52,12 +32,9 @@ export type FollowupSuccessor = {
 
 export type FollowupSettlement = { kind: "yielded" } | { kind: "terminal"; reply: FollowupReply };
 /** Logical result custody outlives each physical execution and its projections. */
-export interface FollowupCompletionOwner<
-  Request extends FollowupCompletionRequest = FollowupCompletionRequest,
-> {
-  readonly request: Request;
+export interface FollowupCompletionOwner {
+  readonly request: FollowupCompletionRequest;
   readonly signal: AbortSignal;
-  readonly accepted: boolean;
   assertCurrent(): void;
   markAccepted(runId: string): void;
   finishExecution(runId: string): void;
@@ -76,7 +53,7 @@ export interface FollowupCompletionOwner<
     reply: FollowupReply,
     assertCurrent?: () => void,
   ): Promise<FollowupSettlement>;
-  take(timeoutMs?: number): Promise<FollowupReply | undefined>;
+  take(): Promise<FollowupReply>;
   replaceCohortEntry(previous: SubagentRunRecord, next: SubagentRunRecord): void;
   close(error?: unknown): void;
 }

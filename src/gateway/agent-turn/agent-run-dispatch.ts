@@ -6,8 +6,6 @@ import {
   classifyAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
-import { normalizeAgentRunTerminalReceipt } from "../../agents/agent-run-terminal-receipt.js";
-import { normalizeAgentRunTerminalReplySnapshot } from "../../agents/agent-run-terminal-reply.js";
 import type { PreparedAgentCommandRuntimeContext } from "../../agents/command/prepare.js";
 import {
   createCronCreatorAuthorityCapability,
@@ -445,19 +443,10 @@ export function dispatchAgentRunFromGateway(params: {
         RESOLVED_GATEWAY_STATUS_BY_TERMINAL_CLASSIFICATION[
           classifyAgentRunTerminalOutcome(terminalOutcome)
         ];
-      const terminalReply = normalizeAgentRunTerminalReplySnapshot(result?.meta?.terminalReply);
-      const receipt = normalizeAgentRunTerminalReceipt(result?.meta?.agentMeta?.terminalReceipt);
       await settleFollowup({
         ...terminalOutcome,
         endedAt: terminalOutcome.endedAt ?? Date.now(),
         yielded: result?.meta?.yielded === true,
-        terminalReply,
-        ...(terminalReply?.disposition === "visible"
-          ? { replyText: result?.meta?.finalAssistantVisibleText ?? terminalReply.text }
-          : {}),
-        ...(receipt?.runId === params.runId && receipt.sourceReplyDelivered
-          ? { sourceReplyDelivered: true as const }
-          : {}),
       });
       const inputProcessingCompleted =
         recordedInputCompletion?.reason === "completed" && responseStatus === "ok";

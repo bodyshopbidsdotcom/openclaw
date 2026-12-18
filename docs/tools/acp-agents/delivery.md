@@ -66,30 +66,18 @@ work. The delivery path depends on that shape.
 
   </Accordion>
   <Accordion title="sessions_send and A2A delivery">
-    `sessions_send` can target another session after spawn. For normal peer
-    sessions, OpenClaw uses an agent-to-agent (A2A) follow-up path after
-    injecting the message:
+    `sessions_send` can target another session after spawn. It injects the
+    message and, when the caller waits, returns the target's reply inline as
+    the tool result. OpenClaw runs no agent-to-agent follow-up afterward: no
+    reply-back exchange, no announce step, and nothing wakes the caller later.
+    A target that needs to report back calls `sessions_send` itself.
 
-    - Wait for the target session's reply.
-    - Optionally let requester and target exchange a bounded number of follow-up turns.
-    - Ask the target to produce an announce message.
-    - Deliver that announce to the visible channel or thread.
-
-    That A2A path is a fallback for peer sends where the sender needs a
-    visible follow-up. It stays enabled when an unrelated session can see and
-    message an ACP target, for example under broad `tools.sessions.visibility`
-    settings.
-
-    While a delegated task or caller owns completion, OpenClaw skips the
-    A2A follow-up to avoid returning the same result twice. Persistent ACP
-    children retain their delegated completion path. After a completed run-mode
-    ACP child receives a new follow-up from its parent, a one-way completion
-    returns the result to the parent without a parent/child echo loop.
-    Accepted `sessions_send` results report target admission separately
-    from announcement delivery: `targetDisposition` is `queued` or `steered`,
-    while `delivery.status` is `pending` or `skipped`. A follow-up to a completed
-    run-mode child reports `delivery.status="pending"` until its reply is returned;
-    `skipped` applies when another completion owner is already responsible.
+    An ACP child therefore keeps a single result path: its task completion
+    reports to the parent, and a `sessions_send` follow-up to that child adds
+    no second delivery or parent/child echo loop. Accepted `sessions_send`
+    results report target admission separately from reply delivery:
+    `targetDisposition` is `queued` or `steered`, while `delivery.status` is
+    `skipped` for every send to another session.
 
   </Accordion>
   <Accordion title="Resume an existing session">

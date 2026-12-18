@@ -17,7 +17,7 @@ import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "../agents/tools/gateway-caller-context.js";
-import * as followupCustody from "../agents/tools/sessions-send-followup-custody.js";
+import * as sendDelivery from "../agents/tools/sessions-send-tool.delivery.js";
 import { createSessionsSendTool } from "../agents/tools/sessions-send-tool.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
@@ -156,188 +156,177 @@ describe("spawn input ownership transfer", () => {
     await runIndependentCreationInputCase(getContext(), boundary, signal);
   });
 
-  it.for(["dispatch", "completion"] as const)(
-    "delivers a native child reply after the requester ends before child %s",
-    async (boundary, { signal }) => {
-      await prepareGatewayReplyRuntimeForTest();
-      const context = getContext();
-      const cfg = context.getRuntimeConfig();
-      const runId = randomUUID();
-      const parentKey = `agent:main:dashboard:reply-parent-${runId}`;
-      const childKey = `agent:main:dashboard:reply-child-${runId}`;
-      const client = createOperatorClient({
-        profileName: `reply-custody-${runId}`,
-        scopes: ["operator.admin"],
-      });
-      for (const sessionKey of [parentKey, childKey]) {
-        await sessionAccessor.upsertSessionEntryCore(
-          { agentId: "main", sessionKey },
-          {
-            sessionId: sessionKey,
-            updatedAt: 1,
-            ...(sessionKey === childKey ? { spawnedBy: parentKey, spawnDepth: 1 } : {}),
-          },
-        );
-      }
-      await withPreparedSessionResolve(
+  it("leaves a native child reply in its session without waking the requester", async ({
+    signal,
+  }) => {
+    await prepareGatewayReplyRuntimeForTest();
+    const context = getContext();
+    const cfg = context.getRuntimeConfig();
+    const runId = randomUUID();
+    const parentKey = `agent:main:dashboard:reply-parent-${runId}`;
+    const childKey = `agent:main:dashboard:reply-child-${runId}`;
+    const client = createOperatorClient({
+      profileName: `reply-custody-${runId}`,
+      scopes: ["operator.admin"],
+    });
+    for (const sessionKey of [parentKey, childKey]) {
+      await sessionAccessor.upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
         {
-          projection: expectDefined(getSessionRowProjection(context), "Gateway session projection"),
-          client,
-          p: { key: childKey, agentId: "main" },
+          sessionId: sessionKey,
+          updatedAt: 1,
+          ...(sessionKey === childKey ? { spawnedBy: parentKey, spawnDepth: 1 } : {}),
         },
-        (resolved) => expect(resolved).toMatchObject({ ok: true, key: childKey }),
       );
-      const operator = await prepareGatewayOperatorRunAuthority({ client, context });
-      if (!operator) {
-        throw new Error("Expected original operator authority");
-      }
-      const admission = prepareAdmission(cfg, `requester-${runId}`, "agent", operator.authority);
-      const admitted = await admission.admit("embedded");
-      const participants = createReplyTurnParticipants({ operatorAuthority: operator.authority });
-      const dispatchEntered = createDeferred();
-      const childEntered = createDeferred();
-      const releaseDispatch = createDeferred();
-      const releaseChild = createDeferred();
-      const replyFinished = createDeferred();
-      const executions: Promise<void>[] = [];
-      const parentMessages: string[] = [];
-      let replyError: unknown;
-      const continueWork = gatewayWork.runWithGatewayDetachedWorkContinuation;
-      const replyObserver = vi
-        .spyOn(gatewayWork, "runWithGatewayDetachedWorkContinuation")
-        .mockImplementation((work, holder) => {
-          const pending = continueWork(work, holder);
-          if (holder === "session:a2a-send") {
-            void pending.then(
-              () => replyFinished.resolve(),
-              (error: unknown) => {
-                replyError = error;
-                replyFinished.resolve();
-              },
-            );
-          }
-          return pending;
-        });
-      const executionModule = await import("./agent-turn/agent-run-execution-phase.js");
-      const execute = executionModule.startAgentRunExecution;
-      const executionSpy = vi
-        .spyOn(executionModule, "startAgentRunExecution")
-        .mockImplementation((params) => {
-          const pending = (async () => {
-            if (params.runId === runId) {
-              dispatchEntered.resolve();
-              if (boundary === "dispatch") {
-                await releaseDispatch.promise;
-              }
-            }
-            await execute(params);
-          })();
-          executions.push(pending);
-          return pending;
-        });
-      agentCommandMock.mockImplementation(async (input) => {
-        const opts = input as AgentCommandGatewayIngressOpts;
-        await opts.userTurnTranscriptRecorder?.persistApproved();
-        if (opts.sessionKey === childKey) {
-          childEntered.resolve();
-          await releaseChild.promise;
-        } else {
-          parentMessages.push(opts.message ?? "");
+    }
+    await withPreparedSessionResolve(
+      {
+        projection: expectDefined(getSessionRowProjection(context), "Gateway session projection"),
+        client,
+        p: { key: childKey, agentId: "main" },
+      },
+      (resolved) => expect(resolved).toMatchObject({ ok: true, key: childKey }),
+    );
+    const operator = await prepareGatewayOperatorRunAuthority({ client, context });
+    if (!operator) {
+      throw new Error("Expected original operator authority");
+    }
+    const admission = prepareAdmission(cfg, `requester-${runId}`, "agent", operator.authority);
+    const admitted = await admission.admit("embedded");
+    const participants = createReplyTurnParticipants({ operatorAuthority: operator.authority });
+    const childEntered = createDeferred();
+    const releaseChild = createDeferred();
+    const executions: Promise<void>[] = [];
+    const commandSessions: string[] = [];
+    const detachedHolders: string[] = [];
+    const continueWork = gatewayWork.runWithGatewayDetachedWorkContinuation;
+    const detachedObserver = vi
+      .spyOn(gatewayWork, "runWithGatewayDetachedWorkContinuation")
+      .mockImplementation((work, holder) => {
+        if (holder?.startsWith("session:")) {
+          detachedHolders.push(holder);
         }
-        const text =
-          opts.sessionKey === childKey ? "delayed child result" : "received child result";
-        const { terminalReply } = prepareAgentRunTerminalReply({ rawText: text });
-        const loaded = await loadSessionEntryAsync(opts.sessionKey!, { agentId: "main" });
-        await sessionAccessor.persistSessionTranscriptTurn(
-          {
-            agentId: "main",
-            sessionKey: opts.sessionKey!,
-            sessionId: loaded.entry!.sessionId,
-            storePath: loaded.storePath,
-          },
-          {
-            cwd: "/tmp",
-            runId: opts.runId,
-            expectedSessionId: loaded.entry!.sessionId,
-            touchSessionEntry: false,
-            updateMode: "none",
-            messages: [
-              {
-                message: {
-                  role: "assistant",
-                  phase: "final_answer",
-                  stopReason: "stop",
-                  content: [{ type: "text", text }],
-                },
-                now: Date.now(),
-              },
-            ],
-          },
-        );
-        emitAgentEvent({
-          runId: opts.runId!,
-          stream: "lifecycle",
-          data: { phase: "end", startedAt: 1, endedAt: Date.now(), terminalReply },
-        });
-        return { payloads: [{ text, mediaUrl: null }], meta: { durationMs: 1, terminalReply } };
+        return continueWork(work, holder);
       });
-      const unblock = () => {
-        releaseDispatch.resolve();
-        releaseChild.resolve();
-      };
-      signal.addEventListener("abort", unblock, { once: true });
-      try {
-        const result = await send(
-          () => ({
-            ...caller(admitted, parentKey),
-            agentId: "main",
-            sessionKey: parentKey,
-            personalToolParticipants: participants,
-          }),
-          {
-            agentSessionKey: parentKey,
-            agentChannel: "webchat",
-            config: cfg,
-            idempotencyKey: runId,
-          },
-          [
-            "detached-reply",
-            { sessionKey: childKey, message: "finish the accepted task", timeoutSeconds: 0 },
-          ],
-          client,
-        );
-        expect(result.details, JSON.stringify(result.details)).toMatchObject({
-          status: "accepted",
-          delivery: { status: "pending" },
-        });
-        await withinTest(
-          boundary === "dispatch" ? dispatchEntered.promise : childEntered.promise,
-          signal,
-        );
-        participants.close();
-        admission.close();
-        operator.release();
-        expect(() => participants.resolve()).toThrow("This turn has ended");
-        unblock();
-        await withinTest(replyFinished.promise, signal);
-        expect(replyError).toBeUndefined();
-        expect(parentMessages).toHaveLength(1);
-        expect(parentMessages[0]).toContain("delayed child result");
-      } finally {
-        unblock();
-        await Promise.allSettled(executions);
-        participants.close();
-        admission.close();
-        operator.release();
-        replyObserver.mockRestore();
-        executionSpy.mockRestore();
-        signal.removeEventListener("abort", unblock);
+    const executionModule = await import("./agent-turn/agent-run-execution-phase.js");
+    const execute = executionModule.startAgentRunExecution;
+    const executionSpy = vi
+      .spyOn(executionModule, "startAgentRunExecution")
+      .mockImplementation((params) => {
+        const pending = execute(params);
+        executions.push(pending);
+        return pending;
+      });
+    agentCommandMock.mockImplementation(async (input) => {
+      const opts = input as AgentCommandGatewayIngressOpts;
+      await opts.userTurnTranscriptRecorder?.persistApproved();
+      commandSessions.push(opts.sessionKey ?? "");
+      if (opts.sessionKey === childKey) {
+        childEntered.resolve();
+        await releaseChild.promise;
       }
-    },
-  );
+      const text = "delayed child result";
+      const { terminalReply } = prepareAgentRunTerminalReply({ rawText: text });
+      const loaded = await loadSessionEntryAsync(opts.sessionKey!, { agentId: "main" });
+      await sessionAccessor.persistSessionTranscriptTurn(
+        {
+          agentId: "main",
+          sessionKey: opts.sessionKey!,
+          sessionId: loaded.entry!.sessionId,
+          storePath: loaded.storePath,
+        },
+        {
+          cwd: "/tmp",
+          runId: opts.runId,
+          expectedSessionId: loaded.entry!.sessionId,
+          touchSessionEntry: false,
+          updateMode: "none",
+          messages: [
+            {
+              message: {
+                role: "assistant",
+                phase: "final_answer",
+                stopReason: "stop",
+                content: [{ type: "text", text }],
+              },
+              now: Date.now(),
+            },
+          ],
+        },
+      );
+      emitAgentEvent({
+        runId: opts.runId!,
+        stream: "lifecycle",
+        data: { phase: "end", startedAt: 1, endedAt: Date.now(), terminalReply },
+      });
+      return { payloads: [{ text, mediaUrl: null }], meta: { durationMs: 1, terminalReply } };
+    });
+    const unblock = () => releaseChild.resolve();
+    signal.addEventListener("abort", unblock, { once: true });
+    try {
+      const result = await send(
+        () => ({
+          ...caller(admitted, parentKey),
+          agentId: "main",
+          sessionKey: parentKey,
+          personalToolParticipants: participants,
+        }),
+        {
+          agentSessionKey: parentKey,
+          agentChannel: "webchat",
+          config: cfg,
+          idempotencyKey: runId,
+        },
+        [
+          "detached-reply",
+          { sessionKey: childKey, message: "finish the accepted task", timeoutSeconds: 0 },
+        ],
+        client,
+      );
+      expect(result.details, JSON.stringify(result.details)).toMatchObject({
+        status: "accepted",
+        targetDisposition: "queued",
+        delivery: { status: "skipped" },
+      });
+      await withinTest(childEntered.promise, signal);
+      participants.close();
+      admission.close();
+      operator.release();
+      unblock();
+      await withinTest(Promise.all(executions), signal);
+      // The target run finished, but nothing observed it to report back.
+      expect(commandSessions).toEqual([childKey]);
+      expect(detachedHolders).toEqual([]);
+      // The answer stays with the target's own run for an explicit later read.
+      const childRunId = (result.details as { runId?: string }).runId;
+      await expect(
+        dispatchGatewayMethodInProcess(
+          "agent.wait",
+          { runId: childRunId, timeoutMs: 1_000 },
+          {
+            forceSyntheticClient: true,
+            syntheticScopes: ["operator.admin"],
+            resolveGatewayContext: () => context,
+          },
+        ),
+      ).resolves.toMatchObject({
+        status: "ok",
+        terminalReply: expect.objectContaining({ text: "delayed child result" }),
+      });
+    } finally {
+      unblock();
+      await Promise.allSettled(executions);
+      participants.close();
+      admission.close();
+      operator.release();
+      detachedObserver.mockRestore();
+      executionSpy.mockRestore();
+      signal.removeEventListener("abort", unblock);
+    }
+  });
 
   it.each(["requester", "child"] as const)(
-    "revokes prepared watched followup %s access before real Gateway child admission",
+    "revokes prepared followup %s access before real Gateway child admission",
     async (revoked) => {
       await prepareGatewayReplyRuntimeForTest();
       const context = getContext();
@@ -373,17 +362,13 @@ describe("spawn input ownership transfer", () => {
       const admitted = await admission.admit("embedded");
       const prepared = createDeferred();
       const release = createDeferred();
-      const prepare = followupCustody.prepareSessionsSendFollowup;
+      const start = sendDelivery.startSessionsSendAgentRun;
       const held = vi
-        .spyOn(followupCustody, "prepareSessionsSendFollowup")
+        .spyOn(sendDelivery, "startSessionsSendAgentRun")
         .mockImplementationOnce(async (params) => {
-          const request = await prepare(params);
-          if (!request) {
-            throw new Error("Expected real prepared followup custody");
-          }
           prepared.resolve();
           await release.promise;
-          return request;
+          return await start(params);
         });
       const stage = vi.spyOn(pendingInputs, "stageSessionPendingInput");
       let sending: Promise<unknown> | undefined;
@@ -411,7 +396,7 @@ describe("spawn input ownership transfer", () => {
         await awaitGateBeforeSettlement(
           prepared.promise,
           pending,
-          "Send ended before preparing real custody",
+          "Send ended before preparing the child run",
         );
         const revokedKey = revoked === "requester" ? parentKey : childKey;
         const entry = (await loadSessionEntryAsync(revokedKey, { agentId: "main" })).entry;
